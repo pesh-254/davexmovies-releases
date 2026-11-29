@@ -32,6 +32,9 @@ jobs:
           find . -name "*.b64" | while read f; do base64 -d "$f" > "${f%.b64}"; chmod +x "${f%.b64}" 2>/dev/null || true; rm -f "$f"; done
           chmod +x gradlew || true
 
+      - name: Run unit tests
+        run: ./gradlew :app:testReleaseUnitTest --stacktrace
+
       - name: Decode release keystore (when the secret is set)
         env:
           KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
@@ -83,12 +86,12 @@ jobs:
           path: android/app/build/outputs/apk/release/*.apk
           if-no-files-found: error
 
-      - name: Publish v2.0.1 release
+      - name: Publish v2.1.0 release
         uses: softprops/action-gh-release@v2
         with:
           repository: pesh-254/davexmovies
           token: ${{ secrets.RELEASES_TOKEN }}
-          tag_name: v2.0.1
-          name: DavexMovies v2.0.1
+          tag_name: v2.1.0
+          name: DavexMovies v2.1.0
           files: android/app/build/outputs/apk/release/*.apk
           fail_on_unmatched_files: true
