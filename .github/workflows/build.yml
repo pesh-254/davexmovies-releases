@@ -68,12 +68,12 @@ jobs:
           path: android/app/build/outputs/apk/release/*.apk
           if-no-files-found: error
 
-      - name: Publish v2.1.0 release
+      - name: Publish v2.1.1 release
         uses: softprops/action-gh-release@v2
         with:
           repository: pesh-254/davexmovies
           token: ${{ secrets.RELEASES_TOKEN }}
-          tag_name: v2.1.0
-          name: DavexMovies v2.1.0
+          tag_name: v2.1.1
+          name: DavexMovies v2.1.1
           files: android/app/build/outputs/apk/release/*.apk
           fail_on_unmatched_files: true
