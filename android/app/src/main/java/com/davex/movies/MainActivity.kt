@@ -1,17 +1,27 @@
 package com.davex.movies
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.davex.movies.data.AppGraph
 import com.davex.movies.music.MusicController
 import com.davex.movies.ui.navigation.AppNavHost
 import com.davex.movies.ui.theme.DavexTheme
+import com.davex.movies.ui.update.UpdateDialog
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+
+    private val notificationPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         CrashLog.install(this)
@@ -24,10 +34,25 @@ class MainActivity : ComponentActivity() {
         AppGraph.init(applicationContext)
         MusicController.connect(applicationContext)
         lifecycleScope.launch { runCatching { AppGraph.auth.restore() } }
+        askNotificationsOnce()
         setContent {
             DavexTheme {
                 AppNavHost()
+                UpdateDialog()
             }
+        }
+    }
+
+    /** Ask for notifications on first launch (Android 13+); download and
+     *  playback notifications need it. Denial is fine — nothing blocks. */
+    private fun askNotificationsOnce() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val granted = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.POST_NOTIFICATIONS,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
 

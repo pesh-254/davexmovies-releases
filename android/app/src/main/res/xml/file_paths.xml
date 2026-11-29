@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- FileProvider paths: only the in-app update download is shared out
+     (handed to the system installer). -->
+<paths>
+    <cache-path name="updates" path="updates/" />
+</paths>

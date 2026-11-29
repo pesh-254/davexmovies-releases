@@ -31,10 +31,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.davex.movies.BuildConfig
 import com.davex.movies.data.AppGraph
 import com.davex.movies.data.auth.AuthState
+import com.davex.movies.data.update.AppUpdate
 import com.davex.movies.ui.language.LocalLanguageCode
 import com.davex.movies.ui.language.Translations
 import kotlinx.coroutines.launch
@@ -51,6 +53,7 @@ fun ProfileScreen(
 ) {
     val authState by AppGraph.auth.state.collectAsState()
     val language = LocalLanguageCode.current
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var languageMenu by remember { mutableStateOf(false) }
 
@@ -140,6 +143,22 @@ fun ProfileScreen(
         ListItem(
             headlineContent = { Text("DavexMovies for Android") },
             supportingContent = { Text("Version ${BuildConfig.VERSION_NAME} · Native app") },
+        )
+        ListItem(
+            headlineContent = { Text("Check for updates") },
+            supportingContent = { Text("See if a newer DavexMovies is available") },
+            modifier = Modifier.clickable {
+                scope.launch {
+                    val found = AppUpdate.refresh(context, force = true)
+                    if (found == null) {
+                        android.widget.Toast.makeText(
+                            context,
+                            "You're on the latest version",
+                            android.widget.Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                }
+            },
         )
         ListItem(
             headlineContent = { Text("Guest downloads") },
