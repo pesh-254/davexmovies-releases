@@ -7,6 +7,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      MOVIEBOX_HMAC_KEY_B64: ${{ secrets.MOVIEBOX_HMAC_KEY_B64 }}
     permissions:
       contents: write
     defaults:
@@ -32,8 +34,30 @@ jobs:
           find . -name "*.b64" | while read f; do base64 -d "$f" > "${f%.b64}"; chmod +x "${f%.b64}" 2>/dev/null || true; rm -f "$f"; done
           chmod +x gradlew || true
 
+      - name: Read app version
+        id: app_version
+        run: |
+          VERSION_NAME=$(sed -nE 's/^[[:space:]]*versionName = "([^"]+)".*/\1/p' app/build.gradle.kts | head -n 1)
+          VERSION_CODE=$(sed -nE 's/^[[:space:]]*versionCode = ([0-9]+).*/\1/p' app/build.gradle.kts | head -n 1)
+          if [ -z "$VERSION_NAME" ] || [ -z "$VERSION_CODE" ]; then
+            echo "Could not read versionName/versionCode from app/build.gradle.kts" >&2
+            exit 1
+          fi
+          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "tag=v$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "Building DavexMovies $VERSION_NAME (versionCode $VERSION_CODE)"
+
       - name: Run unit tests
         run: ./gradlew :app:testReleaseUnitTest --stacktrace
+
+      - name: Verify MovieBox signing secret
+        run: |
+          if [ -z "$MOVIEBOX_HMAC_KEY_B64" ]; then
+            echo "MOVIEBOX_HMAC_KEY_B64 must be configured as a repository Actions secret before publishing an APK." >&2
+            exit 1
+          fi
+          printf '%s' "$MOVIEBOX_HMAC_KEY_B64" | base64 --decode >/dev/null
 
       - name: Decode release keystore (when the secret is set)
         env:
@@ -68,12 +92,12 @@ jobs:
           path: android/app/build/outputs/apk/release/*.apk
           if-no-files-found: error
 
-      - name: Publish v2.1.2 release
+      - name: Publish ${{ steps.app_version.outputs.tag }} release
         uses: softprops/action-gh-release@v2
         with:
           repository: pesh-254/davexmovies
           token: ${{ secrets.RELEASES_TOKEN }}
-          tag_name: v2.1.2
-          name: DavexMovies v2.1.2
+          tag_name: ${{ steps.app_version.outputs.tag }}
+          name: DavexMovies ${{ steps.app_version.outputs.version_name }}
           files: android/app/build/outputs/apk/release/*.apk
           fail_on_unmatched_files: true

@@ -20,6 +20,16 @@ val supabaseUrl: String = supabaseProps.getProperty(
 val supabaseAnonKey: String = supabaseProps.getProperty(
     "SUPABASE_ANON_KEY", "sb_publishable_qn7xLbVNW3fTgQFP9y7o9A_QMciKipr"
 )
+// Provider credentials stay out of source control. CI supplies these as
+// repository Actions secrets; local builds may use the ignored secrets.properties.
+val localSecrets = Properties().apply {
+    val file = rootProject.file("secrets.properties")
+    if (file.exists()) file.inputStream().use { load(it) }
+}
+fun configuredSecret(name: String): String =
+    System.getenv(name)?.takeIf { it.isNotBlank() }
+        ?: localSecrets.getProperty(name, "")
+val movieBoxHmacKeyB64 = configuredSecret("MOVIEBOX_HMAC_KEY_B64")
 
 android {
     namespace = "com.davex.movies"
@@ -29,8 +39,8 @@ android {
         applicationId = "com.davex.movies"
         minSdk = 24
         targetSdk = 34
-        versionCode = 212
-        versionName = "2.1.2"
+        versionCode = 214
+        versionName = "2.1.4"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -40,6 +50,7 @@ android {
         buildConfigField("String", "SUPABASE_ANON_KEY", "\"$supabaseAnonKey\"")
         buildConfigField("String", "API_BASE_URL", "\"https://davexobitomovieapi.devs.surf/\"")
         buildConfigField("String", "SITE_BASE_URL", "\"https://freemovieboxhd.com/\"")
+        buildConfigField("String", "MOVIEBOX_HMAC_KEY_B64", "\"$movieBoxHmacKeyB64\"")
     }
 
     // One APK per CPU family plus a universal fallback — this is the main

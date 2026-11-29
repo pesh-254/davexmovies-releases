@@ -1,6 +1,7 @@
 package com.davex.movies.data.engine
 
 import android.content.Context
+import com.davex.movies.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -8,6 +9,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -109,7 +111,13 @@ class MovieBoxEngine(context: Context) {
             "Accept" to "application/json",
             "Content-Type" to "application/json;charset=UTF-8",
             "X-Client-Token" to TrSigner.clientToken(ts),
-            "x-tr-signature" to TrSigner.trSignature(method, url, body, ts),
+            "x-tr-signature" to TrSigner.trSignature(
+                method,
+                url,
+                body,
+                ts,
+                BuildConfig.MOVIEBOX_HMAC_KEY_B64,
+            ),
             "X-Client-Info" to clientInfo,
             "X-Client-Status" to "0",
             "X-Timestamp" to ts.toString(),
@@ -139,8 +147,9 @@ class MovieBoxEngine(context: Context) {
         auth: Boolean = true,
     ): JSONObject = withContext(Dispatchers.IO) {
         val query = (params + ("host" to "apig.inmoviebox.com")).toSortedMap()
-        val queryString = query.entries.joinToString("&") { "${it.key}=${it.value}" }
-        val url = "$BASE_URL$path?$queryString"
+        val url = "$BASE_URL$path".toHttpUrl().newBuilder().apply {
+            query.forEach { (name, value) -> addQueryParameter(name, value) }
+        }.build().toString()
         val body = payload?.toString()
         val builder = Request.Builder()
             .url(url)
@@ -173,7 +182,7 @@ class MovieBoxEngine(context: Context) {
                 throw EngineException("gateway returned non-JSON for $path")
             }
             val code = if (json.has("code")) json.optInt("code", -1) else 0
-            if (code != 0) {
+            if (code != 0 && code != 200) {
                 throw EngineException("gateway code $code for $path")
             }
             json
@@ -203,6 +212,41 @@ class MovieBoxEngine(context: Context) {
         } catch (_: Exception) {
             false
         }
+    }
+
+    /**
+     * Fetch the MovieBox Music category using the first-party APK contract:
+     * POST home/v2/get-list with categoryId, page and pageSize.
+     */
+    suspend fun musicCategory(page: Int = 1): JSONObject {
+        if (!ensureSession()) throw EngineException("could not establish MovieBox session")
+        return call(
+            "POST",
+            "/home/v2/get-list",
+            payload = JSONObject()
+                .put("categoryId", 4)
+                .put("page", page.coerceAtLeast(1))
+                .put("pageSize", 24),
+        )
+    }
+
+    /** Search MovieBox subjects using the authorized backend's current POST contract. */
+    suspend fun searchMusicSubjects(query: String, page: Int = 1): JSONObject {
+        if (!ensureSession()) throw EngineException("could not establish MovieBox session")
+        val safePage = page.coerceAtLeast(1)
+        val payload = JSONObject()
+            .put("keyword", query)
+            .put("page", safePage)
+            .put("perPage", 20)
+            .put("pageSize", 20)
+            .put("subjectType", 0)
+            .put("type", 0)
+            .put("q", query)
+        val v2 = runCatching {
+            call("POST", "/wefeed-mobile-bff/subject-api/search/v2", payload = payload)
+        }.getOrNull()
+        if (v2 != null && (!v2.has("code") || v2.optInt("code", -1) == 0)) return v2
+        return call("POST", "/wefeed-mobile-bff/subject-api/search", payload = payload)
     }
 
     // ── Playback resolution ─────────────────────────────────────────────

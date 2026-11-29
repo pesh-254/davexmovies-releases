@@ -1,6 +1,6 @@
 package com.davex.movies.music
 
-/** Where a track comes from — decides its stream/download URL shape. */
+/** Origin tag used by the shared music playback controller. */
 enum class MusicSource { NATIVE, YTM }
 
 data class MusicTrack(
@@ -17,23 +17,7 @@ data class MusicTrack(
         }
 }
 
-/** One YTM home shelf entry: playable song, or an album/playlist/artist/mood tile. */
-data class YtmShelfItem(
-    val kind: String,
-    val id: String,
-    val title: String,
-    val subtitle: String?,
-    val thumbnail: String?,
-    val durationSeconds: Int? = null,
-)
-
-data class YtmShelf(
-    val title: String,
-    val kind: String?,
-    val items: List<YtmShelfItem>,
-)
-
-/** Music home category chips, mirroring the website's Music page. */
+/** Quick-search chips that submit MovieBox subject-search terms. */
 data class MusicCategory(val label: String, val query: String?)
 
 val MUSIC_CATEGORIES: List<MusicCategory> = listOf(

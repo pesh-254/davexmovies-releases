@@ -12,22 +12,29 @@ import android.util.Rational
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.Forward10
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
@@ -61,30 +68,44 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.lifecycleScope
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.ui.draw.clip
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
+import coil.compose.AsyncImage
 import com.davex.movies.data.AppGraph
 import com.davex.movies.data.engine.EnginePlayback
 import com.davex.movies.data.engine.MovieBoxEngine
 import com.davex.movies.data.local.ContinueWatchingEntry
+import com.davex.movies.data.model.TitleDetails
+import com.davex.movies.data.model.Season
+import com.davex.movies.data.model.TitleItem
 import com.davex.movies.data.model.CaptionTrack
 import com.davex.movies.data.remote.NetworkGraph
 import com.davex.movies.ui.theme.DavexPrimary
 import com.davex.movies.ui.theme.DavexTheme
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 /**
@@ -134,6 +155,8 @@ class PlayerActivity : ComponentActivity() {
 
     private var player: ExoPlayer? = null
     private var inPip by mutableStateOf(false)
+    private var playbackSeason: Int? = null
+    private var playbackEpisode: Int? = null
 
     private val subjectId: String? get() = intent.getStringExtra(EXTRA_SUBJECT_ID)
     private val season: Int? get() = if (intent.hasExtra(EXTRA_SEASON)) intent.getIntExtra(EXTRA_SEASON, 1) else null
@@ -141,10 +164,12 @@ class PlayerActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        WindowCompat.setDecorFitsSystemWindows(window, false)
+        WindowCompat.setDecorFitsSystemWindows(window, true)
         val directUrl = intent.getStringExtra(EXTRA_URL)
         val title = intent.getStringExtra(EXTRA_TITLE) ?: "DavexMovies"
         val kind = intent.getStringExtra(EXTRA_KIND) ?: "auto"
+        playbackSeason = season
+        playbackEpisode = episode
 
         setContent {
             DavexTheme {
@@ -160,6 +185,23 @@ class PlayerActivity : ComponentActivity() {
                     onBack = { finish() },
                     onEnterPip = { enterPip() },
                     onToggleOrientation = { toggleOrientation() },
+                    onSelectionChanged = { selectedSeason, selectedEpisode ->
+                        if (playbackSeason != selectedSeason || playbackEpisode != selectedEpisode) {
+                            saveProgress()
+                            playbackSeason = selectedSeason
+                            playbackEpisode = selectedEpisode
+                        }
+                    },
+                    onOpenSubject = { item ->
+                        startActivity(
+                            PlayerActivity.forSubject(
+                                context = this@PlayerActivity,
+                                subjectId = item.id,
+                                title = item.title,
+                                posterUrl = item.posterUrl,
+                            ),
+                        )
+                    },
                 )
             }
         }
@@ -216,8 +258,8 @@ class PlayerActivity : ComponentActivity() {
                         subjectId = id,
                         title = title,
                         posterUrl = intent.getStringExtra(EXTRA_POSTER),
-                        season = season,
-                        episode = episode,
+                        season = playbackSeason,
+                        episode = playbackEpisode,
                         positionMs = position,
                         durationMs = duration,
                         updatedAt = System.currentTimeMillis(),
@@ -241,10 +283,13 @@ private fun PlayerScreen(
     onBack: () -> Unit,
     onEnterPip: () -> Unit,
     onToggleOrientation: () -> Unit,
+    onSelectionChanged: (Int?, Int?) -> Unit,
+    onOpenSubject: (TitleItem) -> Unit,
 ) {
     val context = LocalContext.current
     val repository = remember { NetworkGraph.repository }
     val engine = remember { MovieBoxEngine(context) }
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val player = remember {
         ExoPlayer.Builder(context)
             .setMediaSourceFactory(EnginePlayback.mediaSourceFactory(context))
@@ -257,10 +302,28 @@ private fun PlayerScreen(
     var currentQuality by remember { mutableStateOf<Int?>(null) }
     var engineResult by remember { mutableStateOf<MovieBoxEngine.EngineResult?>(null) }
     var engineTried by remember { mutableStateOf(false) }
+    var titleDetails by remember { mutableStateOf<TitleDetails?>(null) }
+    var recommendations by remember { mutableStateOf<List<TitleItem>>(emptyList()) }
+    var recommendationsLoading by remember { mutableStateOf(subjectId != null) }
+    var selectedContentTab by remember { mutableStateOf(0) }
+    var seasons by remember { mutableStateOf<List<Season>>(emptyList()) }
+    var selectedSeasonNumber by remember { mutableStateOf(season ?: 0) }
+    var selectedEpisodeNumber by remember { mutableStateOf(episode ?: 0) }
+    var seasonsLoaded by remember { mutableStateOf(subjectId == null || kind == "live") }
+    var preserveCurrentPosition by remember { mutableStateOf(false) }
+    var isFullscreen by remember { mutableStateOf(false) }
     var captionTracks by remember { mutableStateOf<List<CaptionTrack>>(emptyList()) }
+    var audioTrackGroups by remember { mutableStateOf<List<Tracks.Group>>(emptyList()) }
+    var textTrackGroups by remember { mutableStateOf<List<Tracks.Group>>(emptyList()) }
     var qualityMenu by remember { mutableStateOf(false) }
     var captionMenu by remember { mutableStateOf(false) }
+    var audioMenu by remember { mutableStateOf(false) }
+    var seasonMenu by remember { mutableStateOf(false) }
+    var episodeMenu by remember { mutableStateOf(false) }
     var reloadKey by remember { mutableStateOf(0) }
+    val expandedPlayer = inPip || isFullscreen || isLandscape
+    val selectedSeason = seasons.firstOrNull { it.number == selectedSeasonNumber }
+    val availableEpisodes = selectedSeason?.episodes.orEmpty()
 
     // ── Custom controller state (mirrors the web VideoPlayer) ──────────
     var controlsVisible by remember { mutableStateOf(true) }
@@ -282,6 +345,41 @@ private fun PlayerScreen(
         controlsStamp++
     }
 
+    fun selectEpisode(seasonNumber: Int, episodeNumber: Int) {
+        val targetSeason = seasons.firstOrNull { it.number == seasonNumber } ?: return
+        val targetEpisode = targetSeason.episodes.firstOrNull { it.number == episodeNumber } ?: return
+        seasonMenu = false
+        episodeMenu = false
+        if (targetSeason.number == selectedSeasonNumber && targetEpisode.number == selectedEpisodeNumber) {
+            showControls()
+            return
+        }
+
+        onSelectionChanged(
+            targetSeason.number.takeIf { it > 0 },
+            targetEpisode.number.takeIf { it > 0 },
+        )
+        selectedSeasonNumber = targetSeason.number
+        selectedEpisodeNumber = targetEpisode.number
+        currentQuality = null
+        qualities = emptyList()
+        engineResult = null
+        engineTried = false
+        captionTracks = emptyList()
+        audioTrackGroups = emptyList()
+        textTrackGroups = emptyList()
+        preserveCurrentPosition = false
+        player.trackSelectionParameters = TrackSelectionParameters.DEFAULT
+        qualityMenu = false
+        captionMenu = false
+        audioMenu = false
+        loading = true
+        error = null
+        player.stop()
+        player.clearMediaItems()
+        showControls()
+    }
+
     fun togglePlayPause() {
         if (player.isPlaying) player.pause() else player.play()
         showControls()
@@ -298,6 +396,11 @@ private fun PlayerScreen(
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
                 if (state == Player.STATE_READY || state == Player.STATE_ENDED) loading = false
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                audioTrackGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+                textTrackGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
             }
 
             override fun onIsPlayingChanged(playing: Boolean) {
@@ -327,8 +430,8 @@ private fun PlayerScreen(
 
     // Auto-hide while playing (web behaviour, ~3.5s); any interaction
     // bumps controlsStamp and restarts the countdown.
-    LaunchedEffect(controlsVisible, isPlaying, locked, controlsStamp, qualityMenu, captionMenu, speedMenu) {
-        if (controlsVisible && isPlaying && !locked && !qualityMenu && !captionMenu && !speedMenu) {
+    LaunchedEffect(controlsVisible, isPlaying, locked, controlsStamp, qualityMenu, captionMenu, audioMenu, speedMenu, seasonMenu, episodeMenu) {
+        if (controlsVisible && isPlaying && !locked && !qualityMenu && !captionMenu && !audioMenu && !speedMenu && !seasonMenu && !episodeMenu) {
             delay(3500)
             controlsVisible = false
         }
@@ -341,10 +444,46 @@ private fun PlayerScreen(
         }
     }
 
-    LaunchedEffect(subjectId, directUrl, currentQuality, reloadKey) {
+    LaunchedEffect(subjectId) {
+        if (subjectId == null) return@LaunchedEffect
+        recommendationsLoading = true
+        titleDetails = suspendRunCatching { repository.details(subjectId) }.getOrNull()
+        recommendations = titleDetails?.let { details ->
+            suspendRunCatching { repository.related(details) }
+                .getOrDefault(emptyList())
+                .filter { it.id != subjectId }
+                .take(24)
+        }.orEmpty()
+        recommendationsLoading = false
+    }
+
+    LaunchedEffect(subjectId, kind) {
+        if (subjectId == null || kind == "live") {
+            seasonsLoaded = true
+            return@LaunchedEffect
+        }
+        seasonsLoaded = false
+        seasons = suspendRunCatching { repository.seasons(subjectId) }.getOrDefault(emptyList())
+        val chosenSeason = seasons.firstOrNull { it.number == selectedSeasonNumber } ?: seasons.firstOrNull()
+        if (chosenSeason != null) {
+            selectedSeasonNumber = chosenSeason.number
+            selectedEpisodeNumber = chosenSeason.episodes
+                .firstOrNull { it.number == selectedEpisodeNumber }?.number
+                ?: chosenSeason.episodes.firstOrNull()?.number
+                ?: 0
+            onSelectionChanged(
+                chosenSeason.number.takeIf { it > 0 },
+                selectedEpisodeNumber.takeIf { it > 0 },
+            )
+        }
+        seasonsLoaded = true
+    }
+
+    LaunchedEffect(subjectId, directUrl, currentQuality, selectedSeasonNumber, selectedEpisodeNumber, seasonsLoaded, reloadKey) {
         loading = true
         error = null
-        runCatching {
+        if (subjectId != null && kind != "live" && !seasonsLoaded) return@LaunchedEffect
+        suspendRunCatching {
             if (directUrl != null) {
                 EnginePlayback.setCookie(null)
                 player.setMediaItem(MediaItem.fromUri(Uri.parse(directUrl)))
@@ -357,18 +496,23 @@ private fun PlayerScreen(
                 // a failed resolution shows an error with Retry.
                 if (kind != "live" && !engineTried) {
                     engineTried = true
-                    runCatching {
-                        engine.resolveStreams(subjectId, season ?: 0, episode ?: 0)
-                    }.onSuccess { result ->
-                        if (result.streams.isNotEmpty()) engineResult = result
-                    }
+                    val result = engine.resolveStreams(subjectId, selectedSeasonNumber, selectedEpisodeNumber)
+                    currentCoroutineContext().ensureActive()
+                    if (result.streams.isNotEmpty()) engineResult = result
                 }
                 val resolved = if (kind == "live") null else engineResult
-                val resumeAt = if (reloadKey == 0) {
-                    runCatching { AppGraph.settings.savedPosition(subjectId, season, episode) }.getOrDefault(0L)
-                } else {
+                val resumeAt = if (preserveCurrentPosition) {
                     player.currentPosition
+                } else {
+                    suspendRunCatching {
+                        AppGraph.settings.savedPosition(
+                            subjectId,
+                            selectedSeasonNumber.takeIf { it > 0 },
+                            selectedEpisodeNumber.takeIf { it > 0 },
+                        )
+                    }.getOrDefault(0L)
                 }
+                preserveCurrentPosition = false
                 val itemBuilder: MediaItem.Builder
                 if (resolved != null) {
                     val resolutions = resolved.streams.map { it.resolution }
@@ -408,8 +552,12 @@ private fun PlayerScreen(
                     throw IllegalStateException("Could not load the stream. Check your connection and retry.")
                 }
                 if (captionTracks.isEmpty() && kind != "live") {
-                    captionTracks = runCatching {
-                        repository.captions(subjectId, season, episode)
+                    captionTracks = suspendRunCatching {
+                        repository.captions(
+                            subjectId,
+                            selectedSeasonNumber.takeIf { it > 0 },
+                            selectedEpisodeNumber.takeIf { it > 0 },
+                        )
                     }.getOrDefault(emptyList())
                 }
                 val subtitleConfigurations = captionTracks.map { track ->
@@ -438,11 +586,14 @@ private fun PlayerScreen(
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black),
-    ) {
+    Column(Modifier.fillMaxSize().background(Color.Black)) {
+        Box(
+            modifier = if (expandedPlayer) {
+                Modifier.fillMaxSize()
+            } else {
+                Modifier.fillMaxWidth().fillMaxHeight(0.5f)
+            },
+        ) {
         AndroidView(
             factory = { ctx ->
                 PlayerView(ctx).apply {
@@ -507,7 +658,6 @@ private fun PlayerScreen(
                     onClick = { locked = false; showControls() },
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .statusBarsPadding()
                         .padding(8.dp)
                         .background(Color.Black.copy(alpha = 0.5f), CircleShape),
                 ) {
@@ -530,7 +680,6 @@ private fun PlayerScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .statusBarsPadding()
                     .padding(horizontal = 4.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -557,6 +706,7 @@ private fun PlayerScreen(
                                     onClick = {
                                         qualityMenu = false
                                         if (quality != currentQuality) {
+                                            preserveCurrentPosition = true
                                             currentQuality = quality
                                             reloadKey++
                                         }
@@ -566,7 +716,7 @@ private fun PlayerScreen(
                         }
                     }
                 }
-                if (captionTracks.isNotEmpty()) {
+                if (captionTracks.isNotEmpty() || textTrackGroups.isNotEmpty()) {
                     Box {
                         IconButton(onClick = { captionMenu = true }) {
                             Icon(Icons.Filled.ClosedCaption, contentDescription = "Subtitles", tint = Color.White)
@@ -582,14 +732,56 @@ private fun PlayerScreen(
                                         .build()
                                 },
                             )
-                            captionTracks.forEachIndexed { index, track ->
-                                DropdownMenuItem(
-                                    text = { Text(track.label) },
-                                    onClick = {
-                                        captionMenu = false
-                                        selectSubtitleTrack(player, index)
-                                    },
-                                )
+                            textTrackGroups.forEachIndexed { groupIndex, group ->
+                                (0 until group.length).forEach { trackIndex ->
+                                    val format = group.getTrackFormat(trackIndex)
+                                    val label = format.label?.toString()?.takeIf { it.isNotBlank() }
+                                        ?: format.language?.takeIf { it != "und" }
+                                        ?: "Subtitle ${groupIndex + 1}.${trackIndex + 1}"
+                                    DropdownMenuItem(
+                                        text = { Text(label) },
+                                        onClick = {
+                                            captionMenu = false
+                                            player.trackSelectionParameters = player.trackSelectionParameters
+                                                .buildUpon()
+                                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                                .setOverrideForType(
+                                                    TrackSelectionOverride(group.mediaTrackGroup, trackIndex),
+                                                )
+                                                .build()
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                if (audioTrackGroups.isNotEmpty()) {
+                    Box {
+                        IconButton(onClick = { audioMenu = true }) {
+                            Icon(Icons.Filled.VolumeUp, contentDescription = "Audio track", tint = Color.White)
+                        }
+                        DropdownMenu(expanded = audioMenu, onDismissRequest = { audioMenu = false }) {
+                            audioTrackGroups.forEachIndexed { groupIndex, group ->
+                                (0 until group.length).forEach { trackIndex ->
+                                    val format = group.getTrackFormat(trackIndex)
+                                    val label = format.label?.toString()?.takeIf { it.isNotBlank() }
+                                        ?: format.language?.takeIf { it != "und" }
+                                        ?: "Audio ${groupIndex + 1}.${trackIndex + 1}"
+                                    DropdownMenuItem(
+                                        text = { Text(label) },
+                                        onClick = {
+                                            audioMenu = false
+                                            player.trackSelectionParameters = player.trackSelectionParameters
+                                                .buildUpon()
+                                                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                                                .setOverrideForType(
+                                                    TrackSelectionOverride(group.mediaTrackGroup, trackIndex),
+                                                )
+                                                .build()
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
@@ -597,12 +789,100 @@ private fun PlayerScreen(
                 IconButton(onClick = onToggleOrientation) {
                     Icon(Icons.Filled.ScreenRotation, contentDescription = "Rotate", tint = Color.White)
                 }
+                IconButton(onClick = { isFullscreen = !isFullscreen; showControls() }) {
+                    Icon(
+                        if (isFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
+                        contentDescription = if (isFullscreen) "Exit fullscreen" else "Fullscreen",
+                        tint = Color.White,
+                    )
+                }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     IconButton(onClick = onEnterPip) {
                         Icon(Icons.Filled.PictureInPictureAlt, contentDescription = "Picture in picture", tint = Color.White)
                     }
                 }
             }
+            }
+
+            if (subjectId != null && kind != "live" && selectedSeason != null && availableEpisodes.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .padding(top = 56.dp, start = 8.dp, end = 8.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box {
+                        Text(
+                            text = "Season ${selectedSeason.number} ▾",
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(Color.Black.copy(alpha = 0.68f))
+                                .clickable { seasonMenu = true; showControls() }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                        )
+                        DropdownMenu(
+                            expanded = seasonMenu,
+                            onDismissRequest = { seasonMenu = false; showControls() },
+                        ) {
+                            seasons.forEach { candidate ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            if (candidate.number == selectedSeason.number) "Season ${candidate.number} ✓"
+                                            else "Season ${candidate.number}",
+                                        )
+                                    },
+                                    enabled = candidate.episodes.isNotEmpty(),
+                                    onClick = {
+                                        val firstEpisode = candidate.episodes.firstOrNull()
+                                        if (firstEpisode != null) {
+                                            selectEpisode(candidate.number, firstEpisode.number)
+                                        } else {
+                                            seasonMenu = false
+                                            showControls()
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.size(8.dp))
+
+                    Box {
+                        Text(
+                            text = "Episode $selectedEpisodeNumber ▾",
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(Color.Black.copy(alpha = 0.68f))
+                                .clickable { episodeMenu = true; showControls() }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                        )
+                        DropdownMenu(
+                            expanded = episodeMenu,
+                            onDismissRequest = { episodeMenu = false; showControls() },
+                        ) {
+                            availableEpisodes.forEach { candidate ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            if (candidate.number == selectedEpisodeNumber) "E${candidate.number} · ${candidate.title} ✓"
+                                            else "E${candidate.number} · ${candidate.title}",
+                                            maxLines = 1,
+                                        )
+                                    },
+                                    onClick = { selectEpisode(selectedSeason.number, candidate.number) },
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             // ── Centre row: -10s, big play/pause, +10s. ────────────────
@@ -818,6 +1098,128 @@ private fun PlayerScreen(
                 Button(onClick = { engineTried = false; reloadKey++ }) { Text("Retry") }
             }
         }
+        }
+
+        if (!expandedPlayer) {
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth().weight(1f),
+                contentPadding = PaddingValues(bottom = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                item {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
+                        Text(
+                            text = title,
+                            color = Color.White,
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2,
+                        )
+                        titleDetails?.year?.takeIf { it.isNotBlank() }?.let { year ->
+                            Spacer(Modifier.height(4.dp))
+                            Text(year, color = Color.LightGray, fontSize = 13.sp)
+                        }
+                    }
+                }
+
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(24.dp),
+                    ) {
+                        listOf("For you", "Details").forEachIndexed { index, label ->
+                            Column(Modifier.clickable { selectedContentTab = index }) {
+                                Text(
+                                    text = label,
+                                    color = if (selectedContentTab == index) Color.White else Color.LightGray,
+                                    fontSize = 15.sp,
+                                    fontWeight = if (selectedContentTab == index) FontWeight.SemiBold else FontWeight.Normal,
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .height(2.dp)
+                                        .background(if (selectedContentTab == index) Color.White else Color.Transparent),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (selectedContentTab == 0) {
+                    if (recommendationsLoading) {
+                        item {
+                            Text(
+                                "Finding more to watch…",
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                                color = Color.LightGray,
+                            )
+                        }
+                    } else if (recommendations.isEmpty()) {
+                        item {
+                            Text(
+                                "No recommendations available right now.",
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                                color = Color.LightGray,
+                            )
+                        }
+                    } else {
+                        items(recommendations.chunked(3)) { rowItems ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                rowItems.forEach { item ->
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(Color(0xFF171717))
+                                            .clickable { onOpenSubject(item) },
+                                    ) {
+                                        if (item.posterUrl != null) {
+                                            AsyncImage(
+                                                model = item.posterUrl,
+                                                contentDescription = item.title,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f),
+                                            )
+                                        } else {
+                                            Box(
+                                                modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f)
+                                                    .background(Color.DarkGray),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Text(item.title, color = Color.White, fontSize = 12.sp)
+                                            }
+                                        }
+                                        Text(
+                                            text = item.title,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
+                                            color = Color.White,
+                                            fontSize = 12.sp,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                                repeat(3 - rowItems.size) { Spacer(Modifier.weight(1f)) }
+                            }
+                        }
+                    }
+                } else {
+                    item {
+                        Text(
+                            text = titleDetails?.overview?.takeIf { it.isNotBlank() }
+                                ?: "No details are available.",
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                            color = Color.LightGray,
+                            fontSize = 14.sp,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -834,6 +1236,15 @@ private fun formatTime(ms: Long): String {
         "%d:%02d".format(minutes, seconds)
     }
 }
+
+private suspend fun <T> suspendRunCatching(block: suspend () -> T): Result<T> =
+    try {
+        Result.success(block())
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (failure: Throwable) {
+        Result.failure(failure)
+    }
 
 /** "1" / "1.25" / "0.5" — no trailing ".0" on whole speeds. */
 private fun trimSpeed(rate: Float): String =

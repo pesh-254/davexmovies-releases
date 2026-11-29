@@ -16,3 +16,4 @@
 *.keystore
 keystore.properties
 supabase.properties
+secrets.properties

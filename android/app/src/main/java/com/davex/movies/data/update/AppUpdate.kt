@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -19,14 +20,10 @@ import java.io.File
 import java.util.concurrent.TimeUnit
 
 /**
- * In-app updates. The API's /app/version endpoint names the newest build;
- * when it is newer than the installed one, the UI offers it, downloads the
- * APK into the cache, and hands it to the system installer. Every release
- * carries the same signing key, so the update installs over the top —
- * accounts, downloads and settings survive.
- *
- * Failure is silent by design: any network or parse problem just means
- * "no update shown", never a blocked or crashed startup.
+ * In-app updates. The API's /app/version endpoint names the newest build.
+ * The app waits for its first check before exposing navigation; when a newer
+ * build is found, the update remains required until the installed version
+ * catches up. Network/parse failures do not claim that an update exists.
  */
 object AppUpdate {
 
@@ -39,13 +36,12 @@ object AppUpdate {
 
     private val _available = MutableStateFlow<UpdateInfo?>(null)
 
-    /** The update the UI should currently offer, or null. */
+    /** The mandatory update, when the API reports one newer than installed. */
     val available: StateFlow<UpdateInfo?> = _available.asStateFlow()
 
-    /** "Later" (or the unknown-sources detour) silences the automatic
-     *  prompt for the rest of this process; a manual check still shows it. */
-    @Volatile
-    private var dismissedThisSession = false
+    private val _startupCheckComplete = MutableStateFlow(false)
+    /** Navigation stays hidden until the initial update check completes. */
+    val startupCheckComplete: StateFlow<Boolean> = _startupCheckComplete.asStateFlow()
 
     private val http: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -77,7 +73,7 @@ object AppUpdate {
                 val json = JSONObject(body)
                 val code = json.optLong("version_code", -1L)
                 val url = json.optString("apk_url")
-                if (code <= installedVersionCode(context) || url.isBlank()) {
+                if (code <= installedVersionCode(context) || !isAllowedReleaseApkUrl(url)) {
                     return@withContext null
                 }
                 UpdateInfo(
@@ -94,26 +90,15 @@ object AppUpdate {
         }
     }
 
-    /**
-     * Run a check and publish the result for the UI. Returns what was
-     * found (null = up to date or check failed). A dismissed prompt stays
-     * dismissed unless [force] (the manual Profile check).
-     */
-    suspend fun refresh(context: Context, force: Boolean = false): UpdateInfo? {
-        val info = check(context)
-        if (info != null && (force || !dismissedThisSession)) {
-            _available.value = info
+    /** Run a check and publish a newer build for the mandatory update UI. */
+    suspend fun refresh(context: Context): UpdateInfo? {
+        return try {
+            val info = check(context)
+            if (info != null) _available.value = info
+            info
+        } finally {
+            _startupCheckComplete.value = true
         }
-        return info
-    }
-
-    fun dismiss() {
-        dismissedThisSession = true
-        _available.value = null
-    }
-
-    fun clear() {
-        _available.value = null
     }
 
     /**
@@ -123,17 +108,25 @@ object AppUpdate {
     suspend fun download(
         context: Context,
         info: UpdateInfo,
-        onProgress: (Int) -> Unit,
+        onProgress: (Int?) -> Unit,
     ): File? = withContext(Dispatchers.IO) {
         try {
+            if (!isAllowedReleaseApkUrl(info.apkUrl)) return@withContext null
             val dir = File(context.cacheDir, "updates").apply { mkdirs() }
             val file = File(dir, "davexmovies-update.apk")
             val request = Request.Builder().url(info.apkUrl).build()
             val response = http.newCall(request).execute()
             try {
                 if (!response.isSuccessful) return@withContext null
+                if (response.request.url.host !in RELEASE_DOWNLOAD_HOSTS) {
+                    return@withContext null
+                }
                 val body = response.body ?: return@withContext null
                 val total = body.contentLength()
+                var lastReportedProgress = -1
+                if (total > 0L) {
+                    withContext(Dispatchers.Main.immediate) { onProgress(0) }
+                }
                 body.byteStream().use { input ->
                     file.outputStream().use { output ->
                         val buffer = ByteArray(64 * 1024)
@@ -143,7 +136,15 @@ object AppUpdate {
                             if (count < 0) break
                             output.write(buffer, 0, count)
                             read += count
-                            if (total > 0) onProgress((read * 100 / total).toInt())
+                            if (total > 0L) {
+                                val currentProgress = (read * 100 / total).toInt().coerceIn(0, 100)
+                                if (currentProgress != lastReportedProgress) {
+                                    lastReportedProgress = currentProgress
+                                    withContext(Dispatchers.Main.immediate) {
+                                        onProgress(currentProgress)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -181,4 +182,18 @@ object AppUpdate {
         }
         context.startActivity(intent)
     }
+
+    internal fun isAllowedReleaseApkUrl(rawUrl: String): Boolean {
+        val url = rawUrl.toHttpUrlOrNull() ?: return false
+        return url.isHttps && url.host == RELEASE_REPO_HOST &&
+            url.encodedPath.startsWith(RELEASE_DOWNLOAD_PATH)
+    }
+
+    private const val RELEASE_REPO_HOST = "github.com"
+    private const val RELEASE_DOWNLOAD_PATH = "/pesh-254/davexmovies/releases/download/"
+    private val RELEASE_DOWNLOAD_HOSTS = setOf(
+        RELEASE_REPO_HOST,
+        "release-assets.githubusercontent.com",
+        "objects.githubusercontent.com",
+    )
 }

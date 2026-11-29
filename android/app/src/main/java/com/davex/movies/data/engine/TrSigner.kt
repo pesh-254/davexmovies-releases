@@ -1,84 +1,91 @@
 package com.davex.movies.data.engine
 
-import java.net.URLDecoder
 import java.security.MessageDigest
+import java.util.Locale
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okio.ByteString.Companion.decodeBase64
 import okio.ByteString.Companion.toByteString
 
 /**
- * Pure-JVM TR request signing, exactly as the official MovieBox app (and
- * the Davex API's own client) signs gateway calls:
+ * Pure-JVM TR request signing for MovieBox gateway calls.
  *
  *   canonical = METHOD \n Accept \n Content-Type \n Content-Length \n
  *               timestamp-ms \n md5(body) \n path?sorted-decoded-query
  *   signature = "{ts}|2|{base64(HMAC-MD5(canonical, gateway secret))}"
  *
- * Kept free of Android APIs (okio Base64 instead of android.util.Base64)
- * so JVM unit tests pin it to fixed vectors — see TrSignerTest.
+ * Body length and MD5 are measured over the UTF-8 bytes actually sent. The
+ * digest covers at most the first 102,400 bytes. Query names are unique,
+ * sorted decoded names and each uses OkHttp's first decoded query value.
+ * Kept free of Android APIs so JVM tests can pin it to fixed vectors.
  */
 object TrSigner {
 
-    // The gateway's online secret (base64), as used by the official app
-    // and already present in the Davex API's own client.
-    private const val GATEWAY_SECRET_B64 = "76iRl07s0xSN9jqmEWAt79EBJZulIQIsV64FZr2O"
+    private const val MAX_BODY_DIGEST_BYTES = 102_400
 
     const val ACCEPT = "application/json"
     const val CONTENT_TYPE = "application/json;charset=UTF-8"
 
-    fun md5Hex(data: String): String {
-        val digest = MessageDigest.getInstance("MD5").digest(data.toByteArray(Charsets.UTF_8))
-        return digest.joinToString("") { "%02x".format(it) }
-    }
+    fun md5Hex(data: String): String = md5Hex(data.toByteArray(Charsets.UTF_8))
 
-    /** X-Client-Token: "{tsMs},{md5(reverse(tsMs))}". */
+    /** X-Client-Token: "{timestamp-ms},{md5(reverse(timestamp-ms))}". */
     fun clientToken(tsMs: Long): String {
         val ts = tsMs.toString()
         return "$ts,${md5Hex(ts.reversed())}"
     }
 
-    fun trSignature(method: String, url: String, body: String?, tsMs: Long): String {
-        val canonical = listOf(
-            method.uppercase(),
-            ACCEPT,
-            CONTENT_TYPE,
-            if (body.isNullOrEmpty()) "" else body.length.toString(),
-            tsMs.toString(),
-            if (body.isNullOrEmpty()) "" else md5Hex(body.take(0x19000)),
-            resourceOf(url),
-        ).joinToString("\n")
-        val key = GATEWAY_SECRET_B64.decodeBase64()?.toByteArray()
-            ?: error("gateway secret is not valid base64")
+    fun trSignature(
+        method: String,
+        url: String,
+        body: String?,
+        tsMs: Long,
+        keyB64: String,
+    ): String {
+        val canonical = canonicalInput(method, url, body, tsMs)
+        require(keyB64.isNotBlank()) { "MovieBox signing key is not configured" }
+        val key = keyB64.decodeBase64()?.toByteArray()
+            ?: error("MovieBox signing key is not valid base64")
         val mac = Mac.getInstance("HmacMD5")
         mac.init(SecretKeySpec(key, "HmacMD5"))
-        val sig = mac.doFinal(canonical.toByteArray(Charsets.UTF_8)).toByteString().base64()
-        return "$tsMs|2|$sig"
+        val encodedMac = mac.doFinal(canonical.toByteArray(Charsets.UTF_8))
+            .toByteString().base64()
+        return "$tsMs|2|$encodedMac"
     }
 
-    /** path + "?" + query pairs sorted by key, with decoded keys/values. */
+    /** Visible to same-package JVM tests to pin byte-exact canonicalization. */
+    internal fun canonicalInput(method: String, url: String, body: String?, tsMs: Long): String {
+        val bodyBytes = body?.toByteArray(Charsets.UTF_8) ?: ByteArray(0)
+        val bodyLength = if (bodyBytes.isEmpty()) "" else bodyBytes.size.toString()
+        val bodyDigest = if (bodyBytes.isEmpty()) {
+            ""
+        } else {
+            md5Hex(bodyBytes.copyOfRange(0, minOf(bodyBytes.size, MAX_BODY_DIGEST_BYTES)))
+        }
+        return listOf(
+            method.uppercase(Locale.ROOT),
+            ACCEPT,
+            CONTENT_TYPE,
+            bodyLength,
+            tsMs.toString(),
+            bodyDigest,
+            resourceOf(url),
+        ).joinToString("\n")
+    }
+
+    /** Path plus sorted decoded query names and each name's first decoded value. */
     private fun resourceOf(url: String): String {
-        val queryStart = url.indexOf('?')
-        val beforeQuery = if (queryStart >= 0) url.substring(0, queryStart) else url
-        val afterScheme = beforeQuery.substringAfter("://", beforeQuery)
-        val path = "/" + afterScheme.substringAfter('/', "")
-        if (queryStart < 0) return path
-        val pairs = url.substring(queryStart + 1)
-            .split('&')
-            .filter { it.isNotEmpty() }
-            .map { pair ->
-                val eq = pair.indexOf('=')
-                if (eq >= 0) {
-                    decode(pair.substring(0, eq)) to decode(pair.substring(eq + 1))
-                } else {
-                    decode(pair) to ""
-                }
-            }
-            .sortedBy { it.first }
-        if (pairs.isEmpty()) return path
-        return path + "?" + pairs.joinToString("&") { "${it.first}=${it.second}" }
+        val httpUrl = url.toHttpUrl()
+        val path = httpUrl.encodedPath
+        val names = httpUrl.queryParameterNames.sorted()
+        if (names.isEmpty()) return path
+        return path + "?" + names.joinToString("&") { name ->
+            "$name=${httpUrl.queryParameter(name).orEmpty()}"
+        }
     }
 
-    private fun decode(value: String): String =
-        runCatching { URLDecoder.decode(value, "UTF-8") }.getOrDefault(value)
+    private fun md5Hex(data: ByteArray): String {
+        val digest = MessageDigest.getInstance("MD5").digest(data)
+        return digest.joinToString("") { "%02x".format(it) }
+    }
 }

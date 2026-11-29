@@ -6,7 +6,7 @@ catalogue, same sections, same music experience, same design language —
 native Kotlin + Jetpack Compose.
 
 - **Package:** `com.davex.movies`
-- **Version:** 2.0.0 (versionCode 200)
+- **Version:** 2.1.4 (versionCode 214)
 - **minSdk 24 · target/compileSdk 34**
 - **Backends:** Davex's movie API (`https://davexobitomovieapi.devs.surf`),
   the website's own API layer for Sports/WWE (`https://freemovieboxhd.com/api/…`),
@@ -50,6 +50,10 @@ native Kotlin + Jetpack Compose.
 - **Languages** — the site's 8 languages (English, Kiswahili, Français,
   Deutsch, हिन्दी, Español, Português, العربية) with the website's own
   52-key dictionary; selection persists and drives the app chrome.
+- **Required updates** — a startup version check blocks navigation while
+  checking; when an update is available, users must download and install it
+  before returning to the app. The prompt shows no release notes or version
+  details and displays download progress when available.
 
 ## Design
 
@@ -87,14 +91,17 @@ sports, captions, YTM collections) are parsed defensively.
 
 ## CI
 
-`.github/workflows/build.yml` runs on push and manual dispatch:
-JDK 17 → Gradle 8.7 (`gradle/actions/setup-gradle`; the Gradle wrapper
-is also committed) → `./gradlew :app:assembleRelease` → prints all APK
-sizes → **size gate: the arm64-v8a APK must be ≤ 10 MB (10,485,760
-bytes)** → uploads the APKs as workflow artifacts.
+The repository-root `.github/workflows/build.yml` runs tests and builds
+release APKs on push or manual dispatch using JDK 17 and Gradle 8.7. It
+uploads APK artifacts and publishes them to `pesh-254/davexmovies` using
+the version name in `app/build.gradle.kts` for the release tag/name. A
+repo-scoped `RELEASES_TOKEN` is required for cross-repository publishing;
+`KEYSTORE_B64` and `KEYSTORE_PASSWORD` select the existing release signing
+configuration when present.
 
 Release builds use ABI splits (arm64-v8a, armeabi-v7a, x86_64 +
-universal APK), R8 minification and resource shrinking to stay small.
+universal APK). Minification and resource shrinking are currently disabled
+in `app/build.gradle.kts`.
 
 > **Size note:** the full feature set (Media3, Coil, Compose, extended
 > icons) puts real pressure on the 10 MB arm64 gate. The build is
@@ -104,21 +111,19 @@ universal APK), R8 minification and resource shrinking to stay small.
 
 ## Signing
 
-Release builds are currently **debug-signed** so CI produces installable
-test APKs. Before the first public release:
-
-1. Generate the release keystore (fresh — there is no Expo-era keystore
-   to reuse; the package id is new).
-2. Store it + passwords as CI secrets / `keystore.properties`
-   (gitignored), and wire `signingConfigs.release` in
-   `app/build.gradle.kts` (marked with a `TODO(RELEASE)` comment).
-3. Keep the keystore backed up — losing it means losing the app's
-   update identity.
+When `KEYSTORE_B64` and `KEYSTORE_PASSWORD` are configured in repository
+Actions secrets, CI uses the existing `releaseCi` signing configuration;
+without them it creates a debug-signed build. Keep the existing keystore
+backed up because updates must use the same signing identity.
 
 ## Config
 
-Supabase URL + publishable key are client-public values (the website
-ships the same ones in its bundle). They are compiled in as BuildConfig
-fields from `supabase.properties` (gitignored) with the site's public
-values as defaults in `app/build.gradle.kts`, so CI builds work out of
-the box.
+Supabase URL + publishable key are client-public values (the website ships
+the same ones in its bundle). They are compiled in as BuildConfig fields
+from `supabase.properties` (gitignored), with the site's public values as
+defaults. The MovieBox signing key is read from the
+`MOVIEBOX_HMAC_KEY_B64` environment variable in CI or from the ignored
+`secrets.properties` file for local builds; it is not stored in source.
+Because this value is used by the Android client, it is present in the
+installed APK and can be extracted. For a key that must remain confidential,
+move signing to the API server and have the app call that server instead.

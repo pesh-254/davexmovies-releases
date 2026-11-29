@@ -149,7 +149,7 @@ fun ProfileScreen(
             supportingContent = { Text("See if a newer DavexMovies is available") },
             modifier = Modifier.clickable {
                 scope.launch {
-                    val found = AppUpdate.refresh(context, force = true)
+                    val found = AppUpdate.refresh(context)
                     if (found == null) {
                         android.widget.Toast.makeText(
                             context,

@@ -108,7 +108,6 @@ private data class BottomItem(
 
 private val BOTTOM_ITEMS = listOf(
     BottomItem("Home", Icons.Filled.Home, Routes.HOME),
-    BottomItem("Search", Icons.Filled.Search, Routes.SEARCH),
     BottomItem("Kids", Icons.Filled.ChildCare, Routes.section("kids"), sectionKey = "kids"),
     BottomItem("Short TV", Icons.Filled.Tv, Routes.section("short-tv"), sectionKey = "short-tv"),
     BottomItem("DramaBox", Icons.Filled.Movie, Routes.section("dramabox"), sectionKey = "dramabox"),
@@ -147,6 +146,13 @@ fun AppNavHost() {
                             )
                         },
                         actions = {
+                            if (currentRoute != Routes.SEARCH) {
+                                IconButton(
+                                    onClick = { navController.navigate(Routes.SEARCH) { launchSingleTop = true } },
+                                ) {
+                                    Icon(Icons.Filled.Search, contentDescription = "Search")
+                                }
+                            }
                             IconButton(onClick = { navController.navigate(Routes.LIVE) }) {
                                 Icon(Icons.Filled.LiveTv, contentDescription = "Live TV")
                             }

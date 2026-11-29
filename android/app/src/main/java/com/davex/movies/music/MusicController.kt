@@ -8,7 +8,6 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
-import com.davex.movies.data.AppGraph
 import com.davex.movies.data.engine.EnginePlayback
 import com.davex.movies.data.engine.MovieBoxEngine
 import com.google.common.util.concurrent.ListenableFuture
@@ -38,9 +37,8 @@ data class MusicUiState(
 
 /**
  * UI-side handle on the PlaybackService's player (via MediaController).
- * Owns the queue + Up Next radio logic, exactly like the website's
- * MusicPlayerContext: starting a song loads its radio mix behind it so
- * playback never dead-ends.
+ * MovieBox category entries are video subjects, so each selected item is
+ * resolved on demand and queued by subject ID to preserve per-stream cookies.
  */
 object MusicController {
 
@@ -49,7 +47,7 @@ object MusicController {
     private var controller: MediaController? = null
     private var appContext: Context? = null
     private var positionJob: Job? = null
-    private var radioSeedId: String? = null
+    private var activeQueueIndex = 0
 
     private val _state = MutableStateFlow(MusicUiState())
     val state: StateFlow<MusicUiState> = _state.asStateFlow()
@@ -76,7 +74,10 @@ object MusicController {
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) = syncFromPlayer()
-        override fun onPlaybackStateChanged(state: Int) = syncFromPlayer()
+        override fun onPlaybackStateChanged(state: Int) {
+            syncFromPlayer()
+            if (state == Player.STATE_ENDED && _state.value.current?.source == MusicSource.NATIVE) next()
+        }
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             syncFromPlayer()
             // The engine signCookie belongs to native tracks only; drop
@@ -85,7 +86,6 @@ object MusicController {
             if (current != null && current.source != MusicSource.NATIVE) {
                 EnginePlayback.setCookie(null)
             }
-            maybeExtendWithRadio()
         }
         override fun onRepeatModeChanged(repeatMode: Int) = syncFromPlayer()
         override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) = syncFromPlayer()
@@ -93,46 +93,29 @@ object MusicController {
 
     fun playQueue(tracks: List<MusicTrack>, startIndex: Int, video: Boolean = false) {
         if (controller == null || tracks.isEmpty()) return
-        val startTrack = tracks.getOrNull(startIndex)
-        if (startTrack != null && startTrack.source == MusicSource.NATIVE) {
-            // Native tracks resolve through the on-device engine only;
-            // on failure nothing plays (the API path is walled).
-            scope.launch {
-                val resolved = resolveNative(startTrack.id)
-                if (controller == null) return@launch
-                if (resolved != null) {
-                    EnginePlayback.setCookie(resolved.second)
-                    val items = tracks.mapIndexed { index, track ->
-                        if (index == startIndex) track.toMediaItem(video, resolved.first)
-                        else track.toMediaItem(video)
-                    }
-                    startPlayback(tracks, startIndex, video, items)
-                }
-            }
-            return
-        }
-        EnginePlayback.setCookie(null)
-        startPlayback(tracks, startIndex, video, tracks.map { it.toMediaItem(video) })
-    }
-
-    private fun startPlayback(
-        tracks: List<MusicTrack>,
-        startIndex: Int,
-        video: Boolean,
-        items: List<MediaItem>,
-    ) {
-        val player = controller ?: return
-        radioSeedId = null
-        player.setMediaItems(items, startIndex, 0L)
-        player.prepare()
-        player.play()
+        if (tracks.any { it.source != MusicSource.NATIVE }) return
+        val index = startIndex.coerceIn(0, tracks.lastIndex)
+        activeQueueIndex = index
+        val track = tracks[index]
         _state.value = _state.value.copy(
             queue = tracks,
-            upNext = emptyList(),
+            upNext = tracks.drop(index + 1).take(12),
             videoMode = video,
         )
-        syncFromPlayer()
-        maybeExtendWithRadio(force = true)
+        scope.launch {
+            val resolved = resolveNative(track.id) ?: return@launch
+            val player = controller ?: return@launch
+            EnginePlayback.setCookie(resolved.second)
+            player.setMediaItem(track.toMediaItem(video, resolved.first))
+            player.prepare()
+            player.play()
+            syncFromPlayer()
+        }
+    }
+
+    private fun loadQueueIndex(index: Int) {
+        val current = _state.value
+        if (index in current.queue.indices) playQueue(current.queue, index, current.videoMode)
     }
 
     /** Engine resolution for a native subject: (stream URL, signCookie). */
@@ -168,7 +151,6 @@ object MusicController {
                 MediaMetadata.Builder().setTitle(title).setArtist(artist).build()
             )
             .build()
-        radioSeedId = null
         player.setMediaItem(item)
         player.prepare()
         player.play()
@@ -182,12 +164,23 @@ object MusicController {
     }
 
     fun next() {
-        controller?.seekToNextMediaItem()
+        if (_state.value.current?.source == MusicSource.NATIVE) {
+            if (activeQueueIndex + 1 < _state.value.queue.size) loadQueueIndex(activeQueueIndex + 1)
+        } else {
+            controller?.seekToNextMediaItem()
+        }
     }
 
     fun previous() {
         val player = controller ?: return
-        if (player.currentPosition > 3_000) player.seekTo(0) else player.seekToPreviousMediaItem()
+        if (_state.value.current?.source == MusicSource.NATIVE) {
+            if (player.currentPosition > 3_000) player.seekTo(0)
+            else if (activeQueueIndex > 0) loadQueueIndex(activeQueueIndex - 1)
+        } else if (player.currentPosition > 3_000) {
+            player.seekTo(0)
+        } else {
+            player.seekToPreviousMediaItem()
+        }
     }
 
     fun seekTo(positionMs: Long) {
@@ -195,8 +188,7 @@ object MusicController {
     }
 
     fun playQueueIndex(index: Int) {
-        controller?.seekToDefaultPosition(index)
-        controller?.play()
+        loadQueueIndex(index)
     }
 
     fun toggleShuffle() {
@@ -216,56 +208,16 @@ object MusicController {
     /** Re-load the current track as a video item (music video playback). */
     fun switchToVideo() {
         val current = _state.value.current ?: return
-        val queue = _state.value.queue
-        val index = queue.indexOfFirst { it.id == current.id && it.source == current.source }
-        if (index < 0) return
+        if (current.source != MusicSource.NATIVE) return
         val position = controller?.currentPosition ?: 0
-        if (current.source == MusicSource.NATIVE) {
-            scope.launch {
-                val resolved = resolveNative(current.id)
-                val player = controller ?: return@launch
-                // Engine-only: no API fallback for native tracks.
-                if (resolved == null) return@launch
-                EnginePlayback.setCookie(resolved.second)
-                val items = queue.mapIndexed { i, track ->
-                    if (i == index) track.toMediaItem(video = true, overrideUrl = resolved.first)
-                    else track.toMediaItem(video = true)
-                }
-                player.setMediaItems(items, index, position)
-                player.prepare()
-                player.play()
-                _state.value = _state.value.copy(videoMode = true)
-            }
-            return
-        }
-        val player = controller ?: return
-        player.setMediaItems(queue.map { it.toMediaItem(video = true) }, index, position)
-        player.prepare()
-        player.play()
-        _state.value = _state.value.copy(videoMode = true)
-    }
-
-    private fun maybeExtendWithRadio(force: Boolean = false) {
-        val player = controller ?: return
-        val current = currentTrack() ?: return
-        if (current.source != MusicSource.YTM) return
-        val remaining = player.mediaItemCount - player.currentMediaItemIndex
-        if (!force && remaining > 2) return
-        if (radioSeedId == current.id && !force) return
-        radioSeedId = current.id
-        scope.launch(Dispatchers.IO) {
-            val radio = runCatching { AppGraph.music.radio(current.id) }.getOrDefault(emptyList())
-            if (radio.isEmpty()) return@launch
-            launch(Dispatchers.Main) {
-                val existing = _state.value.queue.map { it.id }.toSet()
-                val fresh = radio.filter { it.id !in existing }
-                if (fresh.isEmpty()) return@launch
-                controller?.addMediaItems(fresh.map { it.toMediaItem(_state.value.videoMode) })
-                _state.value = _state.value.copy(
-                    queue = _state.value.queue + fresh,
-                    upNext = fresh,
-                )
-            }
+        scope.launch {
+            val resolved = resolveNative(current.id) ?: return@launch
+            val player = controller ?: return@launch
+            EnginePlayback.setCookie(resolved.second)
+            player.setMediaItem(current.toMediaItem(video = true, overrideUrl = resolved.first), position)
+            player.prepare()
+            player.play()
+            _state.value = _state.value.copy(videoMode = true)
         }
     }
 
@@ -300,7 +252,9 @@ object MusicController {
             durationMs = player.duration.takeIf { it > 0 } ?: current?.durationSeconds?.times(1000L) ?: 0,
             shuffle = player.shuffleModeEnabled,
             repeatMode = player.repeatMode,
-            upNext = if (index >= 0 && index + 1 <= queue.size) {
+            upNext = if (current?.source == MusicSource.NATIVE) {
+                queue.drop(activeQueueIndex + 1).take(12)
+            } else if (index >= 0 && index + 1 <= queue.size) {
                 queue.drop(index + 1).take(12)
             } else {
                 _state.value.upNext
@@ -324,12 +278,10 @@ object MusicController {
         }
     }
 
-    private fun MusicTrack.toMediaItem(video: Boolean, overrideUrl: String? = null): MediaItem {
-        val url = overrideUrl
-            ?: if (video) MusicRepository.videoUrl(this) else MusicRepository.audioUrl(this)
+    private fun MusicTrack.toMediaItem(video: Boolean, overrideUrl: String): MediaItem {
         return MediaItem.Builder()
             .setMediaId("${source.name}:$id")
-            .setUri(Uri.parse(url))
+            .setUri(Uri.parse(overrideUrl))
             .setMediaMetadata(
                 MediaMetadata.Builder()
                     .setTitle(title)

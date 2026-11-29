@@ -8,9 +8,22 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.davex.movies.data.AppGraph
+import com.davex.movies.data.update.AppUpdate
 import com.davex.movies.music.MusicController
 import com.davex.movies.ui.navigation.AppNavHost
 import com.davex.movies.ui.theme.DavexTheme
@@ -37,7 +50,8 @@ class MainActivity : ComponentActivity() {
         askNotificationsOnce()
         setContent {
             DavexTheme {
-                AppNavHost()
+                val startupCheckComplete by AppUpdate.startupCheckComplete.collectAsState()
+                if (startupCheckComplete) AppNavHost() else UpdateCheckScreen()
                 UpdateDialog()
             }
         }
@@ -80,5 +94,18 @@ class MainActivity : ComponentActivity() {
             addView(android.widget.ScrollView(this@MainActivity).apply { addView(message) })
         }
         setContentView(column)
+    }
+}
+
+@Composable
+private fun UpdateCheckScreen() {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            CircularProgressIndicator()
+            Text("Checking for updates…")
+        }
     }
 }
