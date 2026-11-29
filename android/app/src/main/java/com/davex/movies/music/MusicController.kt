@@ -95,8 +95,8 @@ object MusicController {
         if (controller == null || tracks.isEmpty()) return
         val startTrack = tracks.getOrNull(startIndex)
         if (startTrack != null && startTrack.source == MusicSource.NATIVE) {
-            // Native tracks resolve through the on-device engine first;
-            // on any failure the API stream URLs below are used as-is.
+            // Native tracks resolve through the on-device engine only;
+            // on failure nothing plays (the API path is walled).
             scope.launch {
                 val resolved = resolveNative(startTrack.id)
                 if (controller == null) return@launch
@@ -107,9 +107,6 @@ object MusicController {
                         else track.toMediaItem(video)
                     }
                     startPlayback(tracks, startIndex, video, items)
-                } else {
-                    EnginePlayback.setCookie(null)
-                    startPlayback(tracks, startIndex, video, tracks.map { it.toMediaItem(video) })
                 }
             }
             return
@@ -227,15 +224,12 @@ object MusicController {
             scope.launch {
                 val resolved = resolveNative(current.id)
                 val player = controller ?: return@launch
-                val items = if (resolved != null) {
-                    EnginePlayback.setCookie(resolved.second)
-                    queue.mapIndexed { i, track ->
-                        if (i == index) track.toMediaItem(video = true, overrideUrl = resolved.first)
-                        else track.toMediaItem(video = true)
-                    }
-                } else {
-                    EnginePlayback.setCookie(null)
-                    queue.map { it.toMediaItem(video = true) }
+                // Engine-only: no API fallback for native tracks.
+                if (resolved == null) return@launch
+                EnginePlayback.setCookie(resolved.second)
+                val items = queue.mapIndexed { i, track ->
+                    if (i == index) track.toMediaItem(video = true, overrideUrl = resolved.first)
+                    else track.toMediaItem(video = true)
                 }
                 player.setMediaItems(items, index, position)
                 player.prepare()

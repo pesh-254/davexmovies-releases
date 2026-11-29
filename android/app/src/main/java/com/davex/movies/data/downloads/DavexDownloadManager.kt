@@ -46,8 +46,8 @@ class DavexDownloadManager(
 
     private suspend fun download(record: DownloadRecord) {
         // Movie/episode downloads resolve through the on-device engine
-        // first (the phone's connection is served by MovieBox, the
-        // server's is walled); any failure keeps the API sourceUrl.
+        // only (the phone's connection is served by MovieBox, the
+        // server's is walled); a failed resolution fails the download.
         var url = record.sourceUrl
         var cookie: String? = null
         if ((record.kind == DownloadKind.MOVIE || record.kind == DownloadKind.EPISODE) &&
@@ -88,6 +88,13 @@ class DavexDownloadManager(
                     cookie = result.signCookie.ifBlank { null }
                 }
             }
+        }
+        // Engine-only for movies/episodes: if the engine produced no
+        // stream, fail instead of falling back to the (walled) API URL.
+        if ((record.kind == DownloadKind.MOVIE || record.kind == DownloadKind.EPISODE) &&
+            !record.subjectId.isNullOrBlank() && url == record.sourceUrl
+        ) {
+            error("Could not resolve a download stream on-device")
         }
         val requestBuilder = Request.Builder().url(url)
         if (cookie != null) requestBuilder.header("Cookie", cookie)

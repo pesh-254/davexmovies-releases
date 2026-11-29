@@ -89,9 +89,10 @@ import kotlinx.coroutines.launch
 
 /**
  * Full-screen video player (Media3/ExoPlayer):
- *  - subject mode: resolves GET /play/{id}, quality switch from
- *    available_qualities, subtitles from GET /captions/{id}, resume
- *    position + Continue Watching bookkeeping.
+ *  - subject mode: resolves the stream on-device via MovieBoxEngine
+ *    (no API fallback), quality switch from the engine's streams,
+ *    engine subtitles, resume position + Continue Watching
+ *    bookkeeping. Live mode still resolves via the API.
  *  - direct mode: plays a URL as-is (live channels, sports streams,
  *    downloaded files, music videos).
  * PiP is supported via the PiP button / leaving the activity.
@@ -350,11 +351,10 @@ private fun PlayerScreen(
                 player.prepare()
                 player.play()
             } else if (subjectId != null) {
-                // On-device engine first: the phone resolves the stream
+                // On-device engine ONLY: the phone resolves the stream
                 // directly from MovieBox (its own connection is served,
-                // the server's is walled). Any engine failure leaves
-                // engineResult null and the API /play flow below runs
-                // completely unchanged as the fallback.
+                // the server's is walled). There is no API fallback —
+                // a failed resolution shows an error with Retry.
                 if (kind != "live" && !engineTried) {
                     engineTried = true
                     runCatching {
@@ -395,16 +395,17 @@ private fun PlayerScreen(
                         }
                     }
                     itemBuilder = MediaItem.Builder().setUri(Uri.parse(stream.url))
-                } else {
+                } else if (kind == "live") {
                     EnginePlayback.setCookie(null)
-                    val info = if (kind == "live") {
-                        repository.livePlayInfo(subjectId)
-                    } else {
-                        repository.playInfo(subjectId, resolution = currentQuality, season = season, episode = episode, kind = kind)
-                    }
+                    val info = repository.livePlayInfo(subjectId)
                     qualities = info.availableQualities
                     if (currentQuality == null) currentQuality = info.resolution
                     itemBuilder = MediaItem.Builder().setUri(Uri.parse(info.url))
+                } else {
+                    // Engine-only playback: the API /play path is walled
+                    // and only stalls into a timeout, so a failed engine
+                    // resolution surfaces as an error the user can retry.
+                    throw IllegalStateException("Could not load the stream. Check your connection and retry.")
                 }
                 if (captionTracks.isEmpty() && kind != "live") {
                     captionTracks = runCatching {
@@ -814,7 +815,7 @@ private fun PlayerScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(text = error!!, color = Color.White)
-                Button(onClick = { reloadKey++ }) { Text("Retry") }
+                Button(onClick = { engineTried = false; reloadKey++ }) { Text("Retry") }
             }
         }
     }

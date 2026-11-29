@@ -399,7 +399,8 @@ object EngineManifest {
      * Play-info streams whose `url` is only the in-app notice clip still
      * carry a usable manifest: the `CloudFront-Policy` cookie is a
      * custom-base64 JSON policy whose `Statement[0].Resource` names the
-     * DASH prefix (`https://sacdn.hakunaymatata.com/dash/<id>/*`).
+     * DASH prefix (https://sacdn.hakunaymatata.com/dash/<id>/ plus a
+     * trailing wildcard character).
      * Decoding it recovers `<prefix>/index.mpd`, which plays with the
      * same cookie. Returns "" when the cookie has no decodable policy.
      */
