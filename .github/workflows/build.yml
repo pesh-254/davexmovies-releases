@@ -1,0 +1,64 @@
+name: Build DavexMovies APKs
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - name: Check out the repo
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: '8.7'
+
+      - name: Restore binary assets (icons + gradle wrapper ship as base64)
+        run: |
+          find . -name "*.b64" | while read f; do base64 -d "$f" > "${f%.b64}"; chmod +x "${f%.b64}" 2>/dev/null || true; done
+          chmod +x gradlew || true
+
+      - name: Build release APKs
+        run: ./gradlew :app:assembleRelease --stacktrace
+
+      - name: Report APK sizes
+        run: |
+          echo "=== Release APK sizes ==="
+          find app/build/outputs/apk/release -name "*.apk" -printf "%s bytes  %p\n" | sort -n
+
+      # Size gate: the per-device arm64-v8a APK must stay at or under
+      # 10 MB (10485760 bytes). The universal APK is exempt (it bundles
+      # every ABI) but its size is printed above for visibility.
+      - name: Size gate (arm64-v8a <= 10 MB)
+        run: |
+          APK=$(find app/build/outputs/apk/release -name "*arm64-v8a*.apk" | head -n 1)
+          if [ -z "$APK" ]; then
+            echo "No arm64-v8a APK found — failing the gate."
+            exit 1
+          fi
+          SIZE=$(stat -c %s "$APK")
+          echo "arm64-v8a APK: $APK ($SIZE bytes)"
+          if [ "$SIZE" -gt 10485760 ]; then
+            echo "SIZE GATE FAILED: arm64-v8a APK is $SIZE bytes, over the 10485760-byte (10 MB) limit."
+            exit 1
+          fi
+          echo "Size gate passed."
+
+      - name: Upload APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: davexmovies-release-apks
+          path: android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
