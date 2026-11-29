@@ -30,6 +30,11 @@ data class DownloadRecord(
     val kind: DownloadKind = DownloadKind.MOVIE,
     val sourceUrl: String = "",
     val fileName: String = "",
+    /** Subject coordinates for on-device engine resolution (movies/episodes). */
+    val subjectId: String? = null,
+    val season: Int? = null,
+    val episode: Int? = null,
+    val quality: Int? = null,
     /** content:// URI once MediaStore has the file; null while downloading. */
     val localUri: String? = null,
     val totalBytes: Long = 0,

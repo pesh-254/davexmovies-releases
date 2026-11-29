@@ -155,6 +155,10 @@ private fun DetailsContent(
                 kind = if (season != null) DownloadKind.EPISODE else DownloadKind.MOVIE,
                 sourceUrl = DavexRepository.fileDownloadUrl(details.id, quality, season, episode),
                 fileName = fileName,
+                subjectId = details.id,
+                season = season,
+                episode = episode,
+                quality = quality,
             )
         )
         scope.launch { snackbarHostState.showSnackbar("Download started — see the Downloads tab") }

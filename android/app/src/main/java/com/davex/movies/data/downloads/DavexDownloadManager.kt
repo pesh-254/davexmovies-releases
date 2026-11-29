@@ -6,6 +6,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import com.davex.movies.data.engine.MovieBoxEngine
+import com.davex.movies.data.local.DownloadKind
 import com.davex.movies.data.local.DownloadRecord
 import com.davex.movies.data.local.DownloadStatus
 import com.davex.movies.data.local.SettingsStore
@@ -43,7 +45,35 @@ class DavexDownloadManager(
     }
 
     private suspend fun download(record: DownloadRecord) {
-        val request = Request.Builder().url(record.sourceUrl).build()
+        // Movie/episode downloads resolve through the on-device engine
+        // first (the phone's connection is served by MovieBox, the
+        // server's is walled); any failure keeps the API sourceUrl.
+        var url = record.sourceUrl
+        var cookie: String? = null
+        if ((record.kind == DownloadKind.MOVIE || record.kind == DownloadKind.EPISODE) &&
+            !record.subjectId.isNullOrBlank()
+        ) {
+            val result = runCatching {
+                MovieBoxEngine(appContext).resolveStreams(
+                    record.subjectId,
+                    record.season ?: 0,
+                    record.episode ?: 0,
+                )
+            }.getOrNull()
+            if (result != null && result.streams.isNotEmpty()) {
+                val wanted = record.quality ?: 0
+                val stream = result.streams.firstOrNull { it.resolution == wanted }
+                    ?: result.streams.filter { it.resolution <= wanted }
+                        .maxByOrNull { it.resolution }
+                    ?: result.streams.maxByOrNull { it.resolution }
+                    ?: result.streams.first()
+                url = stream.url
+                cookie = result.signCookie.ifBlank { null }
+            }
+        }
+        val requestBuilder = Request.Builder().url(url)
+        if (cookie != null) requestBuilder.header("Cookie", cookie)
+        val request = requestBuilder.build()
         client.newCall(request).execute().use { response ->
             check(response.isSuccessful) { "Download failed (${response.code})" }
             val body = response.body ?: error("Empty response")

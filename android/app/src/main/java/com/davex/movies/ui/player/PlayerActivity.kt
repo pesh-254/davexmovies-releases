@@ -58,6 +58,8 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.davex.movies.data.AppGraph
+import com.davex.movies.data.engine.EnginePlayback
+import com.davex.movies.data.engine.MovieBoxEngine
 import com.davex.movies.data.local.ContinueWatchingEntry
 import com.davex.movies.data.model.CaptionTrack
 import com.davex.movies.data.remote.NetworkGraph
@@ -220,14 +222,19 @@ private fun PlayerScreen(
 ) {
     val context = LocalContext.current
     val repository = remember { NetworkGraph.repository }
+    val engine = remember { MovieBoxEngine(context) }
     val player = remember {
-        ExoPlayer.Builder(context).build().also(onPlayerCreated)
+        ExoPlayer.Builder(context)
+            .setMediaSourceFactory(EnginePlayback.mediaSourceFactory(context))
+            .build().also(onPlayerCreated)
     }
 
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var qualities by remember { mutableStateOf<List<Int>>(emptyList()) }
     var currentQuality by remember { mutableStateOf<Int?>(null) }
+    var engineResult by remember { mutableStateOf<MovieBoxEngine.EngineResult?>(null) }
+    var engineTried by remember { mutableStateOf(false) }
     var captionTracks by remember { mutableStateOf<List<CaptionTrack>>(emptyList()) }
     var qualityMenu by remember { mutableStateOf(false) }
     var captionMenu by remember { mutableStateOf(false) }
@@ -253,23 +260,65 @@ private fun PlayerScreen(
         error = null
         runCatching {
             if (directUrl != null) {
+                EnginePlayback.setCookie(null)
                 player.setMediaItem(MediaItem.fromUri(Uri.parse(directUrl)))
                 player.prepare()
                 player.play()
             } else if (subjectId != null) {
-                val info = if (kind == "live") {
-                    repository.livePlayInfo(subjectId)
-                } else {
-                    repository.playInfo(subjectId, resolution = currentQuality, season = season, episode = episode, kind = kind)
+                // On-device engine first: the phone resolves the stream
+                // directly from MovieBox (its own connection is served,
+                // the server's is walled). Any engine failure leaves
+                // engineResult null and the API /play flow below runs
+                // completely unchanged as the fallback.
+                if (kind != "live" && !engineTried) {
+                    engineTried = true
+                    runCatching {
+                        engine.resolveStreams(subjectId, season ?: 0, episode ?: 0)
+                    }.onSuccess { result ->
+                        if (result.streams.isNotEmpty()) engineResult = result
+                    }
                 }
-                qualities = info.availableQualities
-                if (currentQuality == null) currentQuality = info.resolution
+                val resolved = if (kind == "live") null else engineResult
                 val resumeAt = if (reloadKey == 0) {
                     runCatching { AppGraph.settings.savedPosition(subjectId, season, episode) }.getOrDefault(0L)
                 } else {
                     player.currentPosition
                 }
-                val itemBuilder = MediaItem.Builder().setUri(Uri.parse(info.url))
+                val itemBuilder: MediaItem.Builder
+                if (resolved != null) {
+                    val resolutions = resolved.streams.map { it.resolution }
+                        .filter { it > 0 }.distinct().sortedDescending()
+                    qualities = resolutions
+                    val selected = currentQuality ?: resolutions.firstOrNull()
+                        ?: resolved.streams.maxOfOrNull { it.resolution } ?: 0
+                    if (currentQuality == null) currentQuality = selected
+                    val stream = resolved.streams.firstOrNull { it.resolution == selected }
+                        ?: resolved.streams.filter { it.resolution <= selected }
+                            .maxByOrNull { it.resolution }
+                        ?: resolved.streams.maxByOrNull { it.resolution }
+                        ?: resolved.streams.first()
+                    EnginePlayback.setCookie(resolved.signCookie.ifBlank { null })
+                    if (captionTracks.isEmpty() && resolved.subtitles.isNotEmpty()) {
+                        captionTracks = resolved.subtitles.map { sub ->
+                            CaptionTrack(
+                                label = sub.label.ifBlank { sub.lang.ifBlank { "Subtitle" } },
+                                language = sub.lang.ifBlank { null },
+                                url = sub.url,
+                            )
+                        }
+                    }
+                    itemBuilder = MediaItem.Builder().setUri(Uri.parse(stream.url))
+                } else {
+                    EnginePlayback.setCookie(null)
+                    val info = if (kind == "live") {
+                        repository.livePlayInfo(subjectId)
+                    } else {
+                        repository.playInfo(subjectId, resolution = currentQuality, season = season, episode = episode, kind = kind)
+                    }
+                    qualities = info.availableQualities
+                    if (currentQuality == null) currentQuality = info.resolution
+                    itemBuilder = MediaItem.Builder().setUri(Uri.parse(info.url))
+                }
                 if (captionTracks.isEmpty() && kind != "live") {
                     captionTracks = runCatching {
                         repository.captions(subjectId, season, episode)

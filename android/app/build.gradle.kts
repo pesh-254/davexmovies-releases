@@ -29,8 +29,8 @@ android {
         applicationId = "com.davex.movies"
         minSdk = 24
         targetSdk = 34
-        versionCode = 201
-        versionName = "2.0.1"
+        versionCode = 210
+        versionName = "2.1.0"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -130,6 +130,9 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
 
     implementation(libs.coil.compose)
+
+    // JVM unit tests (TrSigner fixed signing vectors).
+    testImplementation(libs.junit)
 
     // Media3 — video player (Phase: player) + music MediaSession service.
     implementation(libs.androidx.media3.exoplayer)

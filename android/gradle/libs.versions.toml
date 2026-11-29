@@ -12,6 +12,7 @@ kotlinxSerialization = "1.7.3"
 kotlinxCoroutines = "1.8.1"
 coil = "2.7.0"
 media3 = "1.4.1"
+junit = "4.13.2"
 datastore = "1.1.1"
 
 [libraries]
@@ -39,6 +40,7 @@ kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-
 kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "kotlinxCoroutines" }
 
 coil-compose = { group = "io.coil-kt", name = "coil-compose", version.ref = "coil" }
+junit = { group = "junit", name = "junit", version.ref = "junit" }
 
 # Media3 — declared for Phase 2 (video player) and Phase 3 (music session).
 # Not used by Phase 1 UI yet.
