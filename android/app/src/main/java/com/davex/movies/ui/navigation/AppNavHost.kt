@@ -22,7 +22,7 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.NoAdult
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tv
@@ -112,7 +112,7 @@ private val BOTTOM_ITEMS = listOf(
     BottomItem("Kids", Icons.Filled.ChildCare, Routes.section("kids"), sectionKey = "kids"),
     BottomItem("Short TV", Icons.Filled.Tv, Routes.section("short-tv"), sectionKey = "short-tv"),
     BottomItem("DramaBox", Icons.Filled.Movie, Routes.section("dramabox"), sectionKey = "dramabox"),
-    BottomItem("Adults", Icons.Filled.NoAdult, Routes.section("adults"), sectionKey = "adults"),
+    BottomItem("Adults", Icons.Filled.Lock, Routes.section("adults"), sectionKey = "adults"),
     BottomItem("Music", Icons.Filled.MusicNote, Routes.MUSIC),
     BottomItem("Downloads", Icons.Filled.Download, Routes.DOWNLOADS),
     BottomItem("Profile", Icons.Filled.Person, Routes.PROFILE),

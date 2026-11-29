@@ -54,9 +54,9 @@ fun JsonObject.arrayAt(vararg keys: String): List<JsonObject> {
         val value = this[key]
         if (value is JsonArray) {
             return value.mapNotNull { element ->
-                val obj = element as? JsonObject ?: continue
+                val obj = element as? JsonObject
                 // Some feeds wrap the real card in a "subject" object.
-                obj["subject"]?.asObject() ?: obj
+                if (obj == null) null else obj["subject"]?.asObject() ?: obj
             }
         }
     }

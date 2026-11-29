@@ -68,10 +68,10 @@ object StringListSerializer : KSerializer<List<String>> {
         buildClassSerialDescriptor("StringList")
 
     override fun serialize(encoder: Encoder, value: List<String>) {
-        val surrogate = kotlinx.serialization.builtins.ListSerializer(
-            kotlinx.serialization.builtins.serializer<String>()
+        encoder.encodeSerializableValue(
+            kotlinx.serialization.builtins.ListSerializer(String.serializer()),
+            value,
         )
-        encoder.encodeSerializableValue(surrogate, value)
     }
 
     override fun deserialize(decoder: Decoder): List<String> {

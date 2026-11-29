@@ -275,20 +275,21 @@ private fun PlayerScreen(
                         repository.captions(subjectId, season, episode)
                     }.getOrDefault(emptyList())
                 }
-                captionTracks.forEach { track ->
-                    itemBuilder.addSubtitleConfiguration(
-                        MediaItem.SubtitleConfiguration.Builder(Uri.parse(track.url))
-                            .setMimeType(
-                                if (track.url.contains(".srt", ignoreCase = true)) {
-                                    MimeTypes.APPLICATION_SUBRIP
-                                } else {
-                                    MimeTypes.TEXT_VTT
-                                }
-                            )
-                            .setLanguage(track.language)
-                            .setLabel(track.label)
-                            .build()
-                    )
+                val subtitleConfigurations = captionTracks.map { track ->
+                    MediaItem.SubtitleConfiguration.Builder(Uri.parse(track.url))
+                        .setMimeType(
+                            if (track.url.contains(".srt", ignoreCase = true)) {
+                                MimeTypes.APPLICATION_SUBRIP
+                            } else {
+                                MimeTypes.TEXT_VTT
+                            }
+                        )
+                        .setLanguage(track.language)
+                        .setLabel(track.label)
+                        .build()
+                }
+                if (subtitleConfigurations.isNotEmpty()) {
+                    itemBuilder.setSubtitleConfigurations(subtitleConfigurations)
                 }
                 player.setMediaItem(itemBuilder.build(), resumeAt)
                 player.prepare()
