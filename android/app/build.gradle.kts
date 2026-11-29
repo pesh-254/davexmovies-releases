@@ -54,10 +54,16 @@ android {
     }
 
     signingConfigs {
-        // TODO(RELEASE): before the first public release, create the real
-        // release keystore (see README "Signing") and wire it here from
-        // CI secrets / keystore.properties. Until then the release build
-        // type below is debug-signed so CI produces installable test APKs.
+        // Real release signing comes from CI: the workflow decodes the
+        // KEYSTORE_B64 secret to keystore.jks in the app module and passes
+        // KEYSTORE_PASSWORD. Without them (local dev), the release build
+        // type falls back to debug signing so test APKs still install.
+        create("releaseCi") {
+            storeFile = file("keystore.jks")
+            storePassword = System.getenv("KEYSTORE_PASSWORD") ?: ""
+            keyAlias = "davexmovies"
+            keyPassword = System.getenv("KEYSTORE_PASSWORD") ?: ""
+        }
     }
 
     buildTypes {
@@ -68,8 +74,11 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            // Debug-signed for internal testing only — see TODO above.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (System.getenv("KEYSTORE_PASSWORD") != null && file("keystore.jks").exists()) {
+                signingConfigs.getByName("releaseCi")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
         debug {
             isMinifyEnabled = false
