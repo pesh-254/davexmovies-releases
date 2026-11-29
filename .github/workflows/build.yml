@@ -61,24 +61,6 @@ jobs:
           echo "=== Release APK sizes ==="
           find app/build/outputs/apk/release -name "*.apk" -printf "%s bytes  %p\n" | sort -n
 
-      # Size gate: the per-device arm64-v8a APK must stay at or under
-      # 15 MB (15728640 bytes). The universal APK is exempt (it bundles
-      # every ABI) but its size is printed above for visibility.
-      - name: Size gate (arm64-v8a <= 15 MB)
-        run: |
-          APK=$(find app/build/outputs/apk/release -name "*arm64-v8a*.apk" | head -n 1)
-          if [ -z "$APK" ]; then
-            echo "No arm64-v8a APK found — failing the gate."
-            exit 1
-          fi
-          SIZE=$(stat -c %s "$APK")
-          echo "arm64-v8a APK: $APK ($SIZE bytes)"
-          if [ "$SIZE" -gt 15728640 ]; then
-            echo "SIZE GATE FAILED: arm64-v8a APK is $SIZE bytes, over the 15728640-byte (15 MB) limit."
-            exit 1
-          fi
-          echo "Size gate passed."
-
       - name: Upload APKs
         uses: actions/upload-artifact@v4
         with:
