@@ -62,13 +62,31 @@ class DavexDownloadManager(
             }.getOrNull()
             if (result != null && result.streams.isNotEmpty()) {
                 val wanted = record.quality ?: 0
-                val stream = result.streams.firstOrNull { it.resolution == wanted }
-                    ?: result.streams.filter { it.resolution <= wanted }
-                        .maxByOrNull { it.resolution }
-                    ?: result.streams.maxByOrNull { it.resolution }
-                    ?: result.streams.first()
-                url = stream.url
-                cookie = result.signCookie.ifBlank { null }
+                // Downloads need a direct file: prefer non-DASH streams
+                // and fetch with that stream's own signCookie. When only
+                // DASH streams exist, keep the old behaviour (resolution
+                // pick across all streams, result-level cookie).
+                val direct = result.streams.filter { stream ->
+                    stream.format != "dash" &&
+                        !stream.url.substringBefore('?').endsWith(".mpd", ignoreCase = true)
+                }
+                if (direct.isNotEmpty()) {
+                    val stream = direct.firstOrNull { it.resolution == wanted }
+                        ?: direct.filter { it.resolution <= wanted }
+                            .maxByOrNull { it.resolution }
+                        ?: direct.maxByOrNull { it.resolution }
+                        ?: direct.first()
+                    url = stream.url
+                    cookie = stream.signCookie.ifBlank { result.signCookie }.ifBlank { null }
+                } else {
+                    val stream = result.streams.firstOrNull { it.resolution == wanted }
+                        ?: result.streams.filter { it.resolution <= wanted }
+                            .maxByOrNull { it.resolution }
+                        ?: result.streams.maxByOrNull { it.resolution }
+                        ?: result.streams.first()
+                    url = stream.url
+                    cookie = result.signCookie.ifBlank { null }
+                }
             }
         }
         val requestBuilder = Request.Builder().url(url)

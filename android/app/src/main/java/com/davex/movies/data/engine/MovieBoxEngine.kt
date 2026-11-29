@@ -3,10 +3,15 @@ package com.davex.movies.data.engine
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okio.ByteString.Companion.decodeBase64
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
@@ -35,6 +40,8 @@ class MovieBoxEngine(context: Context) {
         val format: String = "",
         val size: Long = 0,
         val durationSec: Int = 0,
+        /** This stream's own CloudFront signCookie (play-info issues one per stream). */
+        val signCookie: String = "",
     )
 
     data class EngineSubtitle(val url: String, val lang: String = "", val label: String = "")
@@ -247,20 +254,38 @@ class MovieBoxEngine(context: Context) {
         if (list != null) {
             for (i in 0 until list.length()) {
                 val item = list.optJSONObject(i) ?: continue
-                val url = item.optString("url")
+                // Resources name the file under resourceLink/downloadUrl
+                // before the plain url key (same order as the server).
+                val url = item.optString("resourceLink")
+                    .ifEmpty { item.optString("downloadUrl") }
+                    .ifEmpty { item.optString("url") }
                 if (url.isEmpty()) continue
+                // Resources are direct files (no manifest derivation),
+                // but the notice clip is parked here too — drop it.
+                if (EngineManifest.looksLikeNoticeUrl(url)) continue
                 streams.add(
                     EngineStream(
                         url = url,
                         resolution = item.optInt("resolution", 0),
                         format = item.optString("format"),
                         size = item.optLong("size", 0),
+                        signCookie = itemSignCookie(item),
                     )
                 )
             }
         }
-        return EngineResult(streams = streams, signCookie = data.optString("signCookie"))
+        return EngineResult(
+            streams = streams,
+            signCookie = streams.firstOrNull()?.signCookie?.takeIf { it.isNotEmpty() }
+                ?: data.optString("signCookie"),
+        )
     }
+
+    /** A stream item's own signCookie (play-info/resource issue one per item). */
+    private fun itemSignCookie(item: JSONObject): String =
+        item.optString("signCookie")
+            .ifEmpty { item.optString("sign_cookie") }
+            .ifEmpty { item.optString("cookie") }
 
     private fun parsePlayInfo(data: JSONObject): EngineResult {
         val list = firstArray(data, "streamList", "streams", "stream_list")
@@ -269,16 +294,53 @@ class MovieBoxEngine(context: Context) {
             for (i in 0 until list.length()) {
                 val item = list.optJSONObject(i) ?: continue
                 val url = item.optString("url")
-                if (url.isEmpty()) continue
-                streams.add(
-                    EngineStream(
-                        url = url,
-                        resolution = item.optInt("resolution", item.optInt("quality", 0)),
-                        format = item.optString("format"),
-                        size = item.optLong("size", 0),
-                        durationSec = item.optInt("duration", 0),
+                val itemCookie = itemSignCookie(item)
+                val resolution = item.optInt("resolution", item.optInt("quality", 0))
+                val size = item.optLong("size", 0)
+                val durationSec = item.optInt("duration", 0)
+                // The item url is often only the in-app notice clip; the
+                // real content is the DASH manifest hidden in the item's
+                // own signCookie (the server's _join_play_info_streams
+                // applies this exact transform order):
+                //   a. cookie-derived manifest wins,
+                //   b. a bare .mpd/.m3u8 url plays as-is with the cookie,
+                //   c. a notice-clip url with no manifest is dropped,
+                //   d. anything else is a direct file + its cookie.
+                val manifest = EngineManifest.dashManifestFromSignCookie(itemCookie)
+                when {
+                    manifest.isNotEmpty() -> streams.add(
+                        EngineStream(
+                            url = manifest,
+                            resolution = resolution,
+                            format = "dash",
+                            size = size,
+                            durationSec = durationSec,
+                            signCookie = itemCookie,
+                        )
                     )
-                )
+                    url.isEmpty() -> Unit
+                    EngineManifest.isManifestUrl(url) -> streams.add(
+                        EngineStream(
+                            url = url,
+                            resolution = resolution,
+                            format = item.optString("format"),
+                            size = size,
+                            durationSec = durationSec,
+                            signCookie = itemCookie,
+                        )
+                    )
+                    EngineManifest.looksLikeNoticeUrl(url) -> Unit
+                    else -> streams.add(
+                        EngineStream(
+                            url = url,
+                            resolution = resolution,
+                            format = item.optString("format"),
+                            size = size,
+                            durationSec = durationSec,
+                            signCookie = itemCookie,
+                        )
+                    )
+                }
             }
         }
         val subtitles = mutableListOf<EngineSubtitle>()
@@ -299,7 +361,10 @@ class MovieBoxEngine(context: Context) {
         }
         return EngineResult(
             streams = streams,
-            signCookie = data.optString("signCookie"),
+            // Legacy fallback only: callers should prefer the picked
+            // stream's own signCookie.
+            signCookie = streams.firstOrNull()?.signCookie?.takeIf { it.isNotEmpty() }
+                ?: data.optString("signCookie"),
             subtitles = subtitles,
         )
     }
@@ -316,5 +381,69 @@ class MovieBoxEngine(context: Context) {
         private const val BASE_URL = "https://apig.inmoviebox.com"
         private const val APP_ID = "4U01pxRu278GqCZKY9"
         private val JSON_MEDIA = "application/json;charset=UTF-8".toMediaType()
+    }
+}
+
+/**
+ * Pure-JVM helpers for turning play-info items into playable streams,
+ * mirroring the Davex API's `_dash_manifest_from_sign_cookie` and
+ * `_looks_like_notice_url`. Kept free of Android APIs (okio Base64 and
+ * kotlinx.serialization instead of android.util.Base64 / org.json) so
+ * JVM unit tests pin them — see EngineManifestTest.
+ */
+object EngineManifest {
+
+    /**
+     * Derive the sacdn DASH manifest URL from a CloudFront signCookie.
+     *
+     * Play-info streams whose `url` is only the in-app notice clip still
+     * carry a usable manifest: the `CloudFront-Policy` cookie is a
+     * custom-base64 JSON policy whose `Statement[0].Resource` names the
+     * DASH prefix (`https://sacdn.hakunaymatata.com/dash/<id>/*`).
+     * Decoding it recovers `<prefix>/index.mpd`, which plays with the
+     * same cookie. Returns "" when the cookie has no decodable policy.
+     */
+    fun dashManifestFromSignCookie(signCookie: String): String {
+        if (signCookie.isBlank()) return ""
+        for (part in signCookie.split(';')) {
+            val trimmed = part.trim()
+            val eq = trimmed.indexOf('=')
+            if (eq < 0) continue
+            if (trimmed.substring(0, eq) != "CloudFront-Policy") continue
+            val value = trimmed.substring(eq + 1).trim()
+            if (value.isEmpty()) continue
+            // CloudFront custom base64: '+' -> '-', '=' -> '_', '/' -> '~'.
+            val normalized = value.replace('-', '+').replace('_', '=').replace('~', '/')
+            val padded = normalized + "=".repeat((4 - normalized.length % 4) % 4)
+            val decoded = runCatching { padded.decodeBase64()?.utf8() }.getOrNull()
+                ?: continue
+            val resource = runCatching {
+                Json.parseToJsonElement(decoded)
+                    .jsonObject["Statement"]
+                    ?.jsonArray?.getOrNull(0)
+                    ?.jsonObject?.get("Resource")
+                    ?.jsonPrimitive?.content
+            }.getOrNull() ?: continue
+            val base = resource.trimEnd('*').trimEnd('/')
+            if (base.startsWith("http://") || base.startsWith("https://")) {
+                return "$base/index.mpd"
+            }
+        }
+        return ""
+    }
+
+    /** True for the host/path upstream parks its in-app notice clip on. */
+    fun looksLikeNoticeUrl(url: String): Boolean {
+        val uri = runCatching { java.net.URI(url.trim()) }.getOrNull() ?: return false
+        val host = uri.host?.lowercase() ?: return false
+        val path = (uri.path ?: "").lowercase()
+        val hostHit = host == "macdn.aoneroom.com" || host.endsWith(".macdn.aoneroom.com")
+        return hostHit && path.contains("/other/")
+    }
+
+    /** True when the URL path names a DASH/HLS manifest (.mpd / .m3u8). */
+    fun isManifestUrl(url: String): Boolean {
+        val path = url.substringBefore('?').substringBefore('#').lowercase()
+        return path.endsWith(".mpd") || path.endsWith(".m3u8")
     }
 }

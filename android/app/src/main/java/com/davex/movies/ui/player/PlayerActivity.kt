@@ -12,37 +12,56 @@ import android.util.Rational
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ClosedCaption
+import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.HighQuality
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PictureInPictureAlt
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.ScreenRotation
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.VolumeOff
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -63,7 +82,9 @@ import com.davex.movies.data.engine.MovieBoxEngine
 import com.davex.movies.data.local.ContinueWatchingEntry
 import com.davex.movies.data.model.CaptionTrack
 import com.davex.movies.data.remote.NetworkGraph
+import com.davex.movies.ui.theme.DavexPrimary
 import com.davex.movies.ui.theme.DavexTheme
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -240,10 +261,48 @@ private fun PlayerScreen(
     var captionMenu by remember { mutableStateOf(false) }
     var reloadKey by remember { mutableStateOf(0) }
 
+    // ── Custom controller state (mirrors the web VideoPlayer) ──────────
+    var controlsVisible by remember { mutableStateOf(true) }
+    var controlsStamp by remember { mutableStateOf(0) }
+    var isPlaying by remember { mutableStateOf(false) }
+    var positionMs by remember { mutableLongStateOf(0L) }
+    var durationMs by remember { mutableLongStateOf(0L) }
+    var bufferedMs by remember { mutableLongStateOf(0L) }
+    var scrubPosition by remember { mutableStateOf<Long?>(null) }
+    var muted by remember { mutableStateOf(false) }
+    var savedVolume by remember { mutableFloatStateOf(1f) }
+    var speed by remember { mutableFloatStateOf(1f) }
+    var speedMenu by remember { mutableStateOf(false) }
+    var locked by remember { mutableStateOf(false) }
+    var skipFeedback by remember { mutableStateOf<String?>(null) }
+
+    fun showControls() {
+        controlsVisible = true
+        controlsStamp++
+    }
+
+    fun togglePlayPause() {
+        if (player.isPlaying) player.pause() else player.play()
+        showControls()
+    }
+
+    fun skipBy(deltaMs: Long) {
+        val duration = player.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
+        player.seekTo((player.currentPosition + deltaMs).coerceIn(0L, duration))
+        skipFeedback = if (deltaMs < 0) "left" else "right"
+        showControls()
+    }
+
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
                 if (state == Player.STATE_READY || state == Player.STATE_ENDED) loading = false
+            }
+
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
+                // Like the web: controls stay up while paused.
+                if (!playing) controlsVisible = true
             }
 
             override fun onPlayerError(playerError: androidx.media3.common.PlaybackException) {
@@ -253,6 +312,32 @@ private fun PlayerScreen(
         }
         player.addListener(listener)
         onDispose { player.removeListener(listener) }
+    }
+
+    // Position/buffer poll for the seek bar and time labels.
+    LaunchedEffect(player) {
+        while (true) {
+            positionMs = player.currentPosition.coerceAtLeast(0)
+            durationMs = player.duration.takeIf { it > 0 } ?: 0L
+            bufferedMs = player.bufferedPosition.coerceAtLeast(0)
+            delay(500)
+        }
+    }
+
+    // Auto-hide while playing (web behaviour, ~3.5s); any interaction
+    // bumps controlsStamp and restarts the countdown.
+    LaunchedEffect(controlsVisible, isPlaying, locked, controlsStamp, qualityMenu, captionMenu, speedMenu) {
+        if (controlsVisible && isPlaying && !locked && !qualityMenu && !captionMenu && !speedMenu) {
+            delay(3500)
+            controlsVisible = false
+        }
+    }
+
+    LaunchedEffect(skipFeedback) {
+        if (skipFeedback != null) {
+            delay(650)
+            skipFeedback = null
+        }
     }
 
     LaunchedEffect(subjectId, directUrl, currentQuality, reloadKey) {
@@ -297,7 +382,9 @@ private fun PlayerScreen(
                             .maxByOrNull { it.resolution }
                         ?: resolved.streams.maxByOrNull { it.resolution }
                         ?: resolved.streams.first()
-                    EnginePlayback.setCookie(resolved.signCookie.ifBlank { null })
+                    EnginePlayback.setCookie(
+                        stream.signCookie.ifBlank { resolved.signCookie }.ifBlank { null }
+                    )
                     if (captionTracks.isEmpty() && resolved.subtitles.isNotEmpty()) {
                         captionTracks = resolved.subtitles.map { sub ->
                             CaptionTrack(
@@ -359,15 +446,86 @@ private fun PlayerScreen(
             factory = { ctx ->
                 PlayerView(ctx).apply {
                     this.player = player
-                    useController = true
-                    setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+                    // The Compose overlay below is the controller (same
+                    // control set/look as the web player); the stock
+                    // Media3 controller stays off.
+                    useController = false
+                    setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
                 }
             },
-            update = { view -> view.useController = !inPip },
             modifier = Modifier.fillMaxSize(),
         )
 
         if (!inPip) {
+            // ── Gesture layer: tap toggles the controls, double-tap on
+            // the left/right thirds seeks -/+10s (web behaviour). ──────
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(player) {
+                        detectTapGestures(
+                            onTap = {
+                                if (!locked) {
+                                    if (controlsVisible) controlsVisible = false else showControls()
+                                }
+                            },
+                            onDoubleTap = { offset ->
+                                if (!locked) {
+                                    when {
+                                        offset.x < size.width / 3f -> skipBy(-10_000)
+                                        offset.x > size.width * 2f / 3f -> skipBy(10_000)
+                                        else -> togglePlayPause()
+                                    }
+                                }
+                            },
+                        )
+                    },
+            )
+
+            // ── Skip feedback flash (-10s / +10s on the tapped side). ───
+            if (skipFeedback != null) {
+                Box(
+                    modifier = Modifier
+                        .align(if (skipFeedback == "left") Alignment.CenterStart else Alignment.CenterEnd)
+                        .padding(horizontal = 40.dp)
+                        .background(Color.Black.copy(alpha = 0.5f), CircleShape)
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                ) {
+                    Text(
+                        text = if (skipFeedback == "left") "-10s" else "+10s",
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+
+            if (locked) {
+                // Locked: everything hides except the unlock button.
+                IconButton(
+                    onClick = { locked = false; showControls() },
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .statusBarsPadding()
+                        .padding(8.dp)
+                        .background(Color.Black.copy(alpha = 0.5f), CircleShape),
+                ) {
+                    Icon(Icons.Filled.LockOpen, contentDescription = "Unlock", tint = Color.White)
+                }
+            }
+
+            if (controlsVisible && !locked) {
+            // ── Top bar over a gradient scrim (kept from before: back,
+            // title, quality, subtitles, rotate, PiP). ─────────────────
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Black.copy(alpha = 0.75f), Color.Transparent)
+                        )
+                    ),
+            ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -444,6 +602,200 @@ private fun PlayerScreen(
                     }
                 }
             }
+            }
+
+            // ── Centre row: -10s, big play/pause, +10s. ────────────────
+            Row(
+                modifier = Modifier.align(Alignment.Center),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(28.dp),
+            ) {
+                IconButton(
+                    onClick = { skipBy(-10_000) },
+                    modifier = Modifier
+                        .size(52.dp)
+                        .background(Color.Black.copy(alpha = 0.45f), CircleShape),
+                ) {
+                    Icon(
+                        Icons.Filled.Replay10,
+                        contentDescription = "Back 10 seconds",
+                        tint = Color.White,
+                        modifier = Modifier.size(30.dp),
+                    )
+                }
+                IconButton(
+                    onClick = { togglePlayPause() },
+                    modifier = Modifier
+                        .size(76.dp)
+                        .background(Color.Black.copy(alpha = 0.45f), CircleShape),
+                ) {
+                    Icon(
+                        if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                        contentDescription = if (isPlaying) "Pause" else "Play",
+                        tint = Color.White,
+                        modifier = Modifier.size(46.dp),
+                    )
+                }
+                IconButton(
+                    onClick = { skipBy(10_000) },
+                    modifier = Modifier
+                        .size(52.dp)
+                        .background(Color.Black.copy(alpha = 0.45f), CircleShape),
+                ) {
+                    Icon(
+                        Icons.Filled.Forward10,
+                        contentDescription = "Forward 10 seconds",
+                        tint = Color.White,
+                        modifier = Modifier.size(30.dp),
+                    )
+                }
+            }
+
+            // ── Bottom bar over a gradient scrim: seek slider with
+            // buffered indication + time labels, then the web's second
+            // row (play/pause, mute, speed, lock). Rotate already lives
+            // in the top bar. ───────────────────────────────────────────
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.8f))
+                        )
+                    ),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = formatTime(scrubPosition ?: positionMs),
+                            color = Color.White,
+                            fontSize = 12.sp,
+                        )
+                        Box(
+                            modifier = Modifier.weight(1f),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            // Buffered track behind the (transparent)
+                            // inactive side of the slider.
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(3.dp)
+                                    .background(Color.White.copy(alpha = 0.18f)),
+                            )
+                            if (durationMs > 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.CenterStart)
+                                        .fillMaxWidth((bufferedMs.toFloat() / durationMs).coerceIn(0f, 1f))
+                                        .height(3.dp)
+                                        .background(Color.White.copy(alpha = 0.4f)),
+                                )
+                            }
+                            Slider(
+                                value = (scrubPosition ?: positionMs).toFloat(),
+                                onValueChange = { value ->
+                                    scrubPosition = value.toLong()
+                                    showControls()
+                                },
+                                onValueChangeFinished = {
+                                    scrubPosition?.let { player.seekTo(it) }
+                                    scrubPosition = null
+                                },
+                                valueRange = 0f..maxOf(durationMs, 1L).toFloat(),
+                                colors = SliderDefaults.colors(
+                                    thumbColor = DavexPrimary,
+                                    activeTrackColor = DavexPrimary,
+                                    inactiveTrackColor = Color.Transparent,
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        Text(
+                            text = formatTime(durationMs),
+                            color = Color.White,
+                            fontSize = 12.sp,
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { togglePlayPause() }) {
+                            Icon(
+                                if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                contentDescription = if (isPlaying) "Pause" else "Play",
+                                tint = Color.White,
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                if (muted) {
+                                    player.volume = savedVolume
+                                    muted = false
+                                } else {
+                                    savedVolume = if (player.volume > 0f) player.volume else 1f
+                                    player.volume = 0f
+                                    muted = true
+                                }
+                                showControls()
+                            },
+                        ) {
+                            Icon(
+                                if (muted) Icons.Filled.VolumeOff else Icons.Filled.VolumeUp,
+                                contentDescription = if (muted) "Unmute" else "Mute",
+                                tint = Color.White,
+                            )
+                        }
+                        Box {
+                            IconButton(onClick = { speedMenu = true; showControls() }) {
+                                Icon(Icons.Filled.Speed, contentDescription = "Playback speed", tint = Color.White)
+                            }
+                            DropdownMenu(expanded = speedMenu, onDismissRequest = { speedMenu = false }) {
+                                listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f).forEach { rate ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                if (rate == speed) {
+                                                    "${trimSpeed(rate)}× ✓"
+                                                } else {
+                                                    "${trimSpeed(rate)}×"
+                                                }
+                                            )
+                                        },
+                                        onClick = {
+                                            speedMenu = false
+                                            speed = rate
+                                            player.setPlaybackSpeed(rate)
+                                            showControls()
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = "${trimSpeed(speed)}×",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                        )
+                        Box(modifier = Modifier.weight(1f))
+                        IconButton(
+                            onClick = {
+                                locked = true
+                                controlsVisible = false
+                            },
+                        ) {
+                            Icon(Icons.Filled.Lock, contentDescription = "Lock controls", tint = Color.White)
+                        }
+                    }
+                }
+            }
+            }
         }
 
         if (loading && error == null) {
@@ -467,6 +819,24 @@ private fun PlayerScreen(
         }
     }
 }
+
+/** "1:23:45" / "3:45" style label for the seek bar (web format). */
+private fun formatTime(ms: Long): String {
+    if (ms <= 0) return "0:00"
+    val totalSec = ms / 1000
+    val hours = totalSec / 3600
+    val minutes = (totalSec % 3600) / 60
+    val seconds = totalSec % 60
+    return if (hours > 0) {
+        "%d:%02d:%02d".format(hours, minutes, seconds)
+    } else {
+        "%d:%02d".format(minutes, seconds)
+    }
+}
+
+/** "1" / "1.25" / "0.5" — no trailing ".0" on whole speeds. */
+private fun trimSpeed(rate: Float): String =
+    if (rate == rate.toLong().toFloat()) rate.toLong().toString() else rate.toString()
 
 /** Point ExoPlayer at the [index]-th text track group from /captions. */
 private fun selectSubtitleTrack(player: ExoPlayer, index: Int) {

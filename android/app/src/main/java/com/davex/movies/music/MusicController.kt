@@ -147,7 +147,7 @@ object MusicController {
                 val stream = result.streams.maxByOrNull { it.resolution }
                     ?: result.streams.firstOrNull()
                     ?: return@runCatching null
-                stream.url to result.signCookie.ifBlank { null }
+                stream.url to stream.signCookie.ifBlank { result.signCookie }.ifBlank { null }
             }.getOrNull()
         }
     }
