@@ -1,0 +1,136 @@
+package com.davex.movies.data.downloads
+
+import android.content.ContentValues
+import android.content.Context
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import com.davex.movies.data.local.DownloadRecord
+import com.davex.movies.data.local.DownloadStatus
+import com.davex.movies.data.local.SettingsStore
+import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+
+/**
+ * Downloads media into the device's Downloads folder via MediaStore
+ * (Download/DavexMovies), like the website's downloads but native:
+ * records live in [SettingsStore], bytes stream through OkHttp with
+ * progress, and finished files play offline through the same players.
+ */
+class DavexDownloadManager(
+    context: Context,
+    private val settings: SettingsStore,
+) {
+    private val appContext = context.applicationContext
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val client = OkHttpClient()
+
+    fun enqueue(record: DownloadRecord) {
+        scope.launch {
+            settings.upsertDownload(record.copy(status = DownloadStatus.RUNNING, createdAt = System.currentTimeMillis()))
+            runCatching { download(record) }
+                .onFailure {
+                    settings.upsertDownload(record.copy(status = DownloadStatus.FAILED))
+                }
+        }
+    }
+
+    private suspend fun download(record: DownloadRecord) {
+        val request = Request.Builder().url(record.sourceUrl).build()
+        client.newCall(request).execute().use { response ->
+            check(response.isSuccessful) { "Download failed (${response.code})" }
+            val body = response.body ?: error("Empty response")
+            val total = body.contentLength()
+            val mime = when {
+                record.fileName.endsWith(".mp3", true) -> "audio/mpeg"
+                record.fileName.endsWith(".m4a", true) -> "audio/mp4"
+                else -> "video/mp4"
+            }
+            val uri = insertMediaStore(record.fileName, mime)
+                ?: error("Could not create file in Downloads")
+            var written = 0L
+            var lastPersist = 0L
+            appContext.contentResolver.openOutputStream(uri, "w")?.use { out ->
+                body.byteStream().use { input ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        out.write(buffer, 0, read)
+                        written += read
+                        if (written - lastPersist > 512 * 1024) {
+                            lastPersist = written
+                            settings.upsertDownload(
+                                record.copy(
+                                    status = DownloadStatus.RUNNING,
+                                    totalBytes = if (total > 0) total else written,
+                                    downloadedBytes = written,
+                                    localUri = uri.toString(),
+                                )
+                            )
+                        }
+                    }
+                }
+            } ?: error("Could not open Downloads file")
+            markComplete(uri)
+            settings.upsertDownload(
+                record.copy(
+                    status = DownloadStatus.DONE,
+                    totalBytes = if (total > 0) total else written,
+                    downloadedBytes = written,
+                    localUri = uri.toString(),
+                )
+            )
+        }
+    }
+
+    private fun insertMediaStore(fileName: String, mime: String): Uri? {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                put(MediaStore.Downloads.MIME_TYPE, mime)
+                put(MediaStore.Downloads.RELATIVE_PATH, "Download/DavexMovies")
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            appContext.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+        } else {
+            @Suppress("DEPRECATION")
+            val dir = File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                "DavexMovies"
+            )
+            dir.mkdirs()
+            Uri.fromFile(File(dir, fileName))
+        }
+    }
+
+    private fun markComplete(uri: Uri) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && uri.scheme == "content") {
+            val values = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
+            runCatching { appContext.contentResolver.update(uri, values, null, null) }
+        }
+    }
+
+    suspend fun delete(record: DownloadRecord) {
+        withContext(Dispatchers.IO) {
+            record.localUri?.let { uriString ->
+                val uri = Uri.parse(uriString)
+                runCatching {
+                    if (uri.scheme == "content") {
+                        appContext.contentResolver.delete(uri, null, null)
+                    } else {
+                        uri.path?.let { File(it).delete() }
+                    }
+                }
+            }
+            settings.removeDownload(record.id)
+        }
+    }
+}
