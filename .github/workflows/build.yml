@@ -7,6 +7,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     defaults:
       run:
         working-directory: android
@@ -62,3 +64,11 @@ jobs:
           name: davexmovies-release-apks
           path: android/app/build/outputs/apk/release/*.apk
           if-no-files-found: error
+
+      - name: Publish v2.0.0 release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v2.0.0
+          name: DavexMovies v2.0.0
+          files: android/app/build/outputs/apk/release/*.apk
+          fail_on_unmatched_files: true
