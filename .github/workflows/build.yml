@@ -27,7 +27,7 @@ jobs:
 
       - name: Restore binary assets (icons + gradle wrapper ship as base64)
         run: |
-          find . -name "*.b64" | while read f; do base64 -d "$f" > "${f%.b64}"; chmod +x "${f%.b64}" 2>/dev/null || true; done
+          find . -name "*.b64" | while read f; do base64 -d "$f" > "${f%.b64}"; chmod +x "${f%.b64}" 2>/dev/null || true; rm -f "$f"; done
           chmod +x gradlew || true
 
       - name: Build release APKs
