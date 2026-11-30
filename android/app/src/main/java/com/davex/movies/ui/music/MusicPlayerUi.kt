@@ -39,6 +39,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -51,12 +52,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.media3.common.Player
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
@@ -166,11 +169,17 @@ fun MusicFullPlayer(onClose: () -> Unit) {
 
     Dialog(
         onDismissRequest = onClose,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
         // No window dim: the player is a full-brightness surface like
         // the website's — the default Dialog dim bled through the
         // uncovered window strips and washed the whole screen out.
-        properties = DialogProperties(usePlatformDefaultWidth = false, dimAmount = 0f),
-    ) {
+        // (DialogProperties has no dimAmount; set it on the window.)
+        val dialogView = LocalView.current
+        DisposableEffect(dialogView) {
+            (dialogView.parent as? DialogWindowProvider)?.window?.setDimAmount(0f)
+            onDispose { }
+        }
         // Surface pins the background AND the content color, so every
         // title, time label and control renders at full opacity
         // instead of inheriting the dialog window's dimmed defaults.
