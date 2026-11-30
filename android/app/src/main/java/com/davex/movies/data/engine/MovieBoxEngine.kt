@@ -325,7 +325,7 @@ class MovieBoxEngine(context: Context) {
 
     // ── Session ─────────────────────────────────────────────────────────
 
-    suspend fun ensureSession(gateway: Gateway): Boolean {
+    private suspend fun ensureSession(gateway: Gateway): Boolean {
         val current = tokenOf(gateway)
         if (current != null && System.currentTimeMillis() < tokenExpOf(gateway)) return true
         EngineDiagnostics.record("session", "visitor login start via ${gateway.tag}")
