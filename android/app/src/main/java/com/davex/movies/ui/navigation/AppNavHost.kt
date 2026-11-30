@@ -2,7 +2,6 @@ package com.davex.movies.ui.navigation
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,8 +11,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChildCare
@@ -91,12 +88,30 @@ private object Routes {
     const val PROFILE = "profile"
     const val LIVE = "live"
     const val AUTH = "auth"
-    const val SECTION = "section/{sectionKey}"
     const val DETAILS = "details/{subjectId}?family={family}"
     fun section(key: String) = "section/$key"
     fun details(subjectId: String, family: String? = null) =
         "details/$subjectId" + if (family != null) "?family=$family" else ""
 }
+
+/**
+ * The four content families get one literal destination each
+ * ("section/kids", "section/adults", …) instead of a single
+ * parameterized "section/{sectionKey}" destination. On
+ * navigation-compose 2.7.x a single parameterized destination traps the
+ * user: bottom-bar taps between sections reuse the existing back-stack
+ * entry (launchSingleTop does not apply the new argument there) and
+ * saveState/restoreState is keyed by the one shared destination id, so
+ * Kids -> DramaBox restored the Kids entry and its ViewModel. Separate
+ * destinations make every section independently navigable, with its own
+ * saved state, exactly like the other top-level tabs.
+ */
+private val SECTION_DEFS = listOf(
+    AppSection.KIDS,
+    AppSection.SHORT_TV,
+    AppSection.DRAMABOX,
+    AppSection.ADULTS,
+)
 
 /** Bottom-bar destinations in the website's exact order (MobileNav). */
 private data class BottomItem(
@@ -131,7 +146,10 @@ fun AppNavHost() {
     val snackbarHostState = remember { SnackbarHostState() }
     var showFullPlayer by remember { mutableStateOf(false) }
 
-    val showChrome = currentRoute in TOP_LEVEL_ROUTES || currentRoute == Routes.SECTION
+    val currentSectionKey = currentRoute
+        ?.takeIf { it.startsWith("section/") }
+        ?.removePrefix("section/")
+    val showChrome = currentRoute in TOP_LEVEL_ROUTES || currentSectionKey != null
 
     CompositionLocalProvider(LocalLanguageCode provides language) {
         Scaffold(
@@ -170,7 +188,7 @@ fun AppNavHost() {
                         DavexBottomBar(
                             navController = navController,
                             currentRoute = currentRoute,
-                            currentSectionKey = backStackEntry?.arguments?.getString("sectionKey"),
+                            currentSectionKey = currentSectionKey,
                             language = language,
                         )
                     }
@@ -211,6 +229,10 @@ fun AppNavHost() {
                 composable(Routes.PROFILE) {
                     ProfileScreen(
                         onSignInClick = { navController.navigate(Routes.AUTH) },
+                        onDownloadsClick = {
+                            navController.navigate(Routes.DOWNLOADS) { launchSingleTop = true }
+                        },
+                        onItemClick = { item -> navController.navigate(Routes.details(item.id)) },
                     )
                 }
                 composable(Routes.LIVE) {
@@ -221,19 +243,19 @@ fun AppNavHost() {
                         onSignedIn = { navController.popBackStack() },
                     )
                 }
-                composable(
-                    route = Routes.SECTION,
-                    arguments = listOf(navArgument("sectionKey") { type = NavType.StringType }),
-                ) { entry ->
-                    val key = entry.arguments?.getString("sectionKey").orEmpty()
-                    val section = AppSection.entries.firstOrNull { it.key == key }
-                    SectionScreen(
-                        family = key,
-                        label = section?.label ?: key,
-                        onItemClick = { item, family ->
-                            navController.navigate(Routes.details(item.id, family))
-                        },
-                    )
+                // One literal destination per family (see SECTION_DEFS):
+                // each section is its own back-stack destination, so the
+                // bottom bar can jump between any two sections directly.
+                SECTION_DEFS.forEach { section ->
+                    composable(Routes.section(section.key)) {
+                        SectionScreen(
+                            family = section.key,
+                            label = section.label,
+                            onItemClick = { item, family ->
+                                navController.navigate(Routes.details(item.id, family))
+                            },
+                        )
+                    }
                 }
                 composable(
                     route = Routes.DETAILS,
@@ -265,8 +287,9 @@ fun AppNavHost() {
 
 /**
  * The website's mobile bottom bar, faithfully: card-coloured bar with a
- * top border, horizontally scrollable, 20dp icons over 10sp labels, and
- * the active item as primary text on a primary/10 rounded pill.
+ * top border, 20dp icons over 10sp labels, and the active item as
+ * primary text on a primary/10 rounded pill. All eight destinations
+ * share the width evenly (no scrolling) so each is one tap away.
  */
 @Composable
 private fun DavexBottomBar(
@@ -286,21 +309,23 @@ private fun DavexBottomBar(
                 .height(1.dp)
                 .background(MaterialTheme.colorScheme.outline),
         )
+        // Every destination gets an equal share of the bar's width —
+        // no horizontal scrolling — so all eight sections are visible
+        // and reachable in one tap from any screen.
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .padding(horizontal = 4.dp, vertical = 6.dp),
         ) {
             BOTTOM_ITEMS.forEach { item ->
                 val selected = if (item.sectionKey != null) {
-                    currentRoute == Routes.SECTION && currentSectionKey == item.sectionKey
+                    currentSectionKey == item.sectionKey
                 } else {
                     currentRoute == item.route
                 }
                 Column(
                     modifier = Modifier
-                        .widthIn(min = 58.dp)
+                        .weight(1f)
                         .clip(RoundedCornerShape(12.dp))
                         .background(
                             if (selected) {
@@ -318,7 +343,7 @@ private fun DavexBottomBar(
                                 restoreState = true
                             }
                         }
-                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                        .padding(horizontal = 2.dp, vertical = 6.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Icon(
@@ -335,13 +360,14 @@ private fun DavexBottomBar(
                     Text(
                         text = t(language, item.labelKey),
                         fontSize = 10.sp,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                         fontWeight = FontWeight.Medium,
                         color = if (selected) {
                             MaterialTheme.colorScheme.primary
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
-                        maxLines = 1,
                     )
                 }
             }

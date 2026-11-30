@@ -32,6 +32,40 @@ class SettingsStore(context: Context) {
         store.edit { it[KEY_LANGUAGE] = code }
     }
 
+    // ── Notification permission (asked exactly once, first launch) ────
+    val notificationsAsked: Flow<Boolean> = store.data.map { it[KEY_NOTIF_ASKED] ?: false }
+
+    suspend fun setNotificationsAsked() {
+        store.edit { it[KEY_NOTIF_ASKED] = true }
+    }
+
+    // ── My List / watchlist (client-side, like the website's) ─────────
+    val watchlist: Flow<List<WatchlistEntry>> = store.data.map { prefs ->
+        decodeList(prefs[KEY_WATCHLIST], WatchlistEntry.serializer())
+    }
+
+    /** Add or remove a title; returns true when it is now on the list. */
+    suspend fun toggleWatchlist(entry: WatchlistEntry): Boolean {
+        val current = watchlist.first()
+        val exists = current.any { it.subjectId == entry.subjectId }
+        val next = if (exists) {
+            current.filterNot { it.subjectId == entry.subjectId }
+        } else {
+            (listOf(entry) + current).take(100)
+        }
+        store.edit {
+            it[KEY_WATCHLIST] = json.encodeToString(ListSerializer(WatchlistEntry.serializer()), next)
+        }
+        return !exists
+    }
+
+    suspend fun removeFromWatchlist(subjectId: String) {
+        val next = watchlist.first().filterNot { it.subjectId == subjectId }
+        store.edit {
+            it[KEY_WATCHLIST] = json.encodeToString(ListSerializer(WatchlistEntry.serializer()), next)
+        }
+    }
+
     // ── Adults 18+ gate (asked once, like the site) ───────────────────
     val adultsUnlocked: Flow<Boolean> = store.data.map { it[KEY_ADULTS] ?: false }
 
@@ -103,5 +137,7 @@ class SettingsStore(context: Context) {
         val KEY_CONTINUE = stringPreferencesKey("continue_watching")
         val KEY_DOWNLOADS = stringPreferencesKey("downloads")
         val KEY_SESSION = stringPreferencesKey("supabase_session")
+        val KEY_NOTIF_ASKED = booleanPreferencesKey("notifications_asked")
+        val KEY_WATCHLIST = stringPreferencesKey("watchlist")
     }
 }

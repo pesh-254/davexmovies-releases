@@ -21,19 +21,24 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -130,6 +135,35 @@ fun MusicScreen(
         }
         Spacer(Modifier.height(8.dp))
 
+        // Playback failures surface here with a real retry — previously
+        // an errored track just sat highlighted as if it were playing.
+        val musicState by MusicController.state.collectAsState()
+        val playbackError = musicState.playbackError
+        if (playbackError != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(MaterialTheme.colorScheme.errorContainer)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = playbackError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = { MusicController.retryCurrent() }) {
+                    Text("Retry")
+                }
+                IconButton(onClick = { MusicController.clearPlaybackError() }) {
+                    Icon(Icons.Filled.Close, contentDescription = "Dismiss")
+                }
+            }
+        }
+
         when {
             state.resultTitle != null -> {
                 if (state.resultsLoading) {
@@ -146,33 +180,58 @@ fun MusicScreen(
                 contentPadding = PaddingValues(bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(24.dp),
             ) {
+                // The YTM home payload is a set of shelves; render each
+                // as a titled HORIZONTAL row of artwork cards, like the
+                // website's music homepage. (v2.1.6 stacked every shelf
+                // as a vertical track list, so the first shelf filled
+                // the screen and the homepage read as one flat
+                // "Trending" list.)
                 state.shelves.forEach { shelf ->
                     item(key = "ytm-${shelf.title}") {
+                        val playable = shelf.tracks.filter { it.collection == null }
                         Column {
-                            ShelfTitle(title = shelf.title, movieBoxBadge = false)
-                            Spacer(Modifier.height(8.dp))
-                            val playable = shelf.tracks.filter { it.collection == null }
-                            shelf.tracks.take(12).forEach { track ->
-                                TrackRow(
-                                    track = track,
-                                    onClick = {
-                                        if (track.collection != null) {
-                                            viewModel.openCollection(track)
-                                        } else {
-                                            MusicController.playQueue(playable, playable.indexOf(track))
-                                        }
-                                    },
-                                )
-                            }
-                            if (playable.size > 1) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
                                 Text(
-                                    text = "Play all",
-                                    color = MaterialTheme.colorScheme.primary,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    modifier = Modifier
-                                        .clickable { MusicController.playQueue(playable, 0) }
-                                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                                    text = shelf.title,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    modifier = Modifier.weight(1f),
                                 )
+                                if (playable.size > 1) {
+                                    Text(
+                                        text = "Play all",
+                                        color = MaterialTheme.colorScheme.primary,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        modifier = Modifier
+                                            .clickable { MusicController.playQueue(playable, 0) }
+                                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                items(shelf.tracks, key = { "${it.source}-${it.id}" }) { track ->
+                                    MusicShelfCard(
+                                        track = track,
+                                        onClick = {
+                                            if (track.collection != null) {
+                                                viewModel.openCollection(track)
+                                            } else {
+                                                MusicController.playQueue(
+                                                    playable,
+                                                    playable.indexOf(track),
+                                                )
+                                            }
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
@@ -182,25 +241,83 @@ fun MusicScreen(
     }
 }
 
+/** Square artwork card for a shelf entry: songs/videos play, album /
+ *  playlist / artist entries open their collection (badge shows which). */
 @Composable
-private fun ShelfTitle(title: String, movieBoxBadge: Boolean) {
-    Row(
-        modifier = Modifier.padding(horizontal = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
+private fun MusicShelfCard(
+    track: MusicTrack,
+    onClick: () -> Unit,
+) {
+    val musicState by MusicController.state.collectAsState()
+    val isCurrent = musicState.current?.id == track.id && musicState.current?.source == track.source
+    Column(
+        modifier = Modifier
+            .width(132.dp)
+            .clickable { onClick() },
     ) {
-        Text(text = title, style = MaterialTheme.typography.titleMedium)
-        if (movieBoxBadge) {
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = "MOVIEBOX",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onPrimary,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(MaterialTheme.colorScheme.primary)
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
-            )
+        Box(
+            modifier = Modifier
+                .size(132.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (track.thumbnail != null) {
+                AsyncImage(
+                    model = track.thumbnail,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Icon(
+                    Icons.Filled.MusicNote,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            val badge = track.collection?.uppercase()
+            if (badge != null) {
+                Text(
+                    text = badge,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(MaterialTheme.colorScheme.primary)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
+            if (isCurrent) {
+                Icon(
+                    Icons.Filled.PlayArrow,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .background(MaterialTheme.colorScheme.background.copy(alpha = 0.6f))
+                        .fillMaxSize()
+                        .padding(44.dp),
+                )
+            }
         }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = track.title,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+            color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = track.artist,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

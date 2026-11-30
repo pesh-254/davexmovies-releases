@@ -18,6 +18,16 @@ data class ContinueWatchingEntry(
         get() = if (durationMs > 0) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
 }
 
+/** A saved title on the user's My List (the website's watchlist is the
+ *  same idea: a client-side list, no account sync). */
+@Serializable
+data class WatchlistEntry(
+    val subjectId: String,
+    val title: String,
+    val posterUrl: String? = null,
+    val addedAt: Long = 0,
+)
+
 enum class DownloadKind { MOVIE, EPISODE, MUSIC_AUDIO, MUSIC_VIDEO, ADULT }
 enum class DownloadStatus { QUEUED, RUNNING, DONE, FAILED }
 

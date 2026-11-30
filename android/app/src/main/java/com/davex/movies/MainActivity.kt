@@ -28,12 +28,17 @@ import com.davex.movies.music.MusicController
 import com.davex.movies.ui.navigation.AppNavHost
 import com.davex.movies.ui.theme.DavexTheme
 import com.davex.movies.ui.update.UpdateDialog
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
     private val notificationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
+    /** True once the normal startup path ran (not the crash screen). */
+    private var graphReady = false
+    private var notificationCheckDone = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -45,9 +50,9 @@ class MainActivity : ComponentActivity() {
         }
         enableEdgeToEdge()
         AppGraph.init(applicationContext)
+        graphReady = true
         MusicController.connect(applicationContext)
         lifecycleScope.launch { runCatching { AppGraph.auth.restore() } }
-        askNotificationsOnce()
         setContent {
             DavexTheme {
                 val startupCheckComplete by AppUpdate.startupCheckComplete.collectAsState()
@@ -57,15 +62,30 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** Ask for notifications on first launch (Android 13+); download and
-     *  playback notifications need it. Denial is fine — nothing blocks. */
-    private fun askNotificationsOnce() {
+    /**
+     * Ask for notifications exactly once, on the first launch (Android
+     * 13+); download and playback notifications need it. The ask is made
+     * from onResume — a permission request fired synchronously from
+     * onCreate, before the activity is resumed, is silently dropped on
+     * some builds, which is why earlier versions never showed it. The
+     * "asked" flag is persisted before launching, so a denial (or a
+     * process death mid-dialog) never re-asks on later cold starts.
+     */
+    override fun onResume() {
+        super.onResume()
+        if (!graphReady || notificationCheckDone) return
+        notificationCheckDone = true
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
         val granted = ContextCompat.checkSelfPermission(
             this,
             Manifest.permission.POST_NOTIFICATIONS,
         ) == PackageManager.PERMISSION_GRANTED
-        if (!granted) {
+        if (granted) return
+        lifecycleScope.launch {
+            if (runCatching { AppGraph.settings.notificationsAsked.first() }.getOrDefault(true)) {
+                return@launch
+            }
+            runCatching { AppGraph.settings.setNotificationsAsked() }
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }

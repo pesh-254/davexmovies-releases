@@ -181,10 +181,16 @@ class MusicRepository(
     }
 
     companion object {
-        /** Playback URL on Davex's API gateway (range-capable). */
+        /**
+         * Playback URL on Davex's API gateway (range-capable). The
+         * gateway's contract is format=mp4 for video and mp3 (the
+         * default) for audio — it maps ANY other format value to mp3,
+         * so the v2.1.6 "?format=video" silently received the MP3 in
+         * video mode and the player showed a black "video".
+         */
         fun streamUrl(videoId: String, video: Boolean = false): String =
             NetworkGraph.BASE_URL + "music/ytm-stream/" + videoId +
-                if (video) "?format=video" else ""
+                if (video) "?format=mp4" else ""
 
         /** Download URL on the same gateway (attachment disposition). */
         fun downloadUrl(videoId: String): String =

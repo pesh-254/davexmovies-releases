@@ -56,6 +56,22 @@ sealed interface AuthState {
     data class SignedIn(val email: String) : AuthState
 }
 
+/**
+ * One row of Supabase's user_subscriptions table — the exact read the
+ * website's useSubscription hook performs (status, expires_at,
+ * next_payment_date, currency, amount for the signed-in user).
+ */
+@Serializable
+data class SubscriptionInfo(
+    val status: String = "",
+    @SerialName("expires_at") val expiresAt: String? = null,
+    @SerialName("next_payment_date") val nextPaymentDate: String? = null,
+    val currency: String = "KES",
+    val amount: Int = 0,
+) {
+    val isActive: Boolean get() = status.equals("active", ignoreCase = true)
+}
+
 class AuthRepository(private val settings: SettingsStore) {
 
     private val client = OkHttpClient()
@@ -117,6 +133,34 @@ class AuthRepository(private val settings: SettingsStore) {
                 runCatching { post("auth/v1/logout", "{}", bearer = token) }
             }
         }
+    }
+
+    /**
+     * The signed-in user's subscription row, mirroring the website:
+     * GET /rest/v1/user_subscriptions?user_id=eq.<id> with the session
+     * bearer. Null when signed out, when no row exists (free plan), or
+     * when the read fails — the website treats all of those as "not
+     * subscribed" too.
+     */
+    suspend fun subscription(): SubscriptionInfo? = withContext(Dispatchers.IO) {
+        val current = session ?: return@withContext null
+        if (current.userId.isBlank()) return@withContext null
+        runCatching {
+            val url = "${BuildConfig.SUPABASE_URL}/rest/v1/user_subscriptions" +
+                "?user_id=eq.${current.userId}" +
+                "&select=status,expires_at,next_payment_date,currency,amount"
+            val request = Request.Builder()
+                .url(url)
+                .addHeader("apikey", BuildConfig.SUPABASE_ANON_KEY)
+                .addHeader("Authorization", "Bearer ${current.accessToken}")
+                .get()
+                .build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@runCatching null
+                val text = response.body?.string().orEmpty()
+                json.decodeFromString<List<SubscriptionInfo>>(text).firstOrNull()
+            }
+        }.getOrNull()
     }
 
     private suspend fun tokenGrant(grant: String, fields: Map<String, String>): Result<Unit> =

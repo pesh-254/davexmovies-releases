@@ -23,6 +23,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.AlertDialog
@@ -140,6 +142,8 @@ private fun DetailsContent(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val authState by AppGraph.auth.state.collectAsState()
+    val watchlist by AppGraph.settings.watchlist.collectAsState(initial = emptyList())
+    val inWatchlist = watchlist.any { it.subjectId == details.id }
     var selectedSeasonIndex by remember(details.id) { mutableIntStateOf(0) }
 
     // Download flow state: guest gate → quality picker → enqueue.
@@ -275,6 +279,22 @@ private fun DetailsContent(
                     )
                 },
                 onDownloadClick = { requestDownload(null, null) },
+                inWatchlist = inWatchlist,
+                onToggleWatchlist = {
+                    scope.launch {
+                        val nowIn = AppGraph.settings.toggleWatchlist(
+                            com.davex.movies.data.local.WatchlistEntry(
+                                subjectId = details.id,
+                                title = details.title,
+                                posterUrl = details.posterUrl,
+                                addedAt = System.currentTimeMillis(),
+                            )
+                        )
+                        snackbarHostState.showSnackbar(
+                            if (nowIn) "Added to My List" else "Removed from My List"
+                        )
+                    }
+                },
             )
         }
 
@@ -331,6 +351,8 @@ private fun Header(
     details: TitleDetails,
     onPlayClick: () -> Unit,
     onDownloadClick: () -> Unit,
+    inWatchlist: Boolean = false,
+    onToggleWatchlist: () -> Unit = {},
 ) {
     Column {
         Box(
@@ -393,6 +415,18 @@ private fun Header(
                     Spacer(Modifier.width(8.dp))
                     Text("Download")
                 }
+            }
+            Spacer(Modifier.height(10.dp))
+            OutlinedButton(
+                onClick = onToggleWatchlist,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(
+                    if (inWatchlist) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
+                    contentDescription = null,
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(if (inWatchlist) "In My List" else "My List")
             }
             if (details.genres.isNotEmpty()) {
                 Spacer(Modifier.height(12.dp))

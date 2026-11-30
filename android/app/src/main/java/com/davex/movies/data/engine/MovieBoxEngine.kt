@@ -68,13 +68,38 @@ class MovieBoxEngine(context: Context) {
         .readTimeout(16, TimeUnit.SECONDS)
         .build()
 
-    private var token: String?
-        get() = prefs.getString("token", null)
-        set(value) = prefs.edit().putString("token", value).apply()
+    /**
+     * One upstream gateway. The Davex API's own mobile client tries the
+     * apig gateway FIRST and falls back to its api6-based client; the
+     * engine mirrors that order — same signing, same identity, only the
+     * host changes. Sessions are per-gateway (a token issued by one is
+     * not presented to the other).
+     */
+    private data class Gateway(val base: String, val host: String, val tag: String)
 
-    private var tokenExp: Long
-        get() = prefs.getLong("token_exp", 0L)
-        set(value) = prefs.edit().putLong("token_exp", value).apply()
+    private val gateways = listOf(
+        Gateway("https://apig.inmoviebox.com", "apig.inmoviebox.com", "apig"),
+        Gateway("https://api6.aoneroom.com", "api6.aoneroom.com", "api6"),
+    )
+
+    private fun tokenOf(gateway: Gateway): String? {
+        prefs.getString("token_${gateway.tag}", null)?.let { return it }
+        // Pre-2.1.7 builds kept a single (api6) token under "token".
+        return if (gateway.tag == "api6") prefs.getString("token", null) else null
+    }
+
+    private fun tokenExpOf(gateway: Gateway): Long {
+        val fresh = prefs.getLong("token_exp_${gateway.tag}", 0L)
+        if (fresh > 0L) return fresh
+        return if (gateway.tag == "api6") prefs.getLong("token_exp", 0L) else 0L
+    }
+
+    private fun saveToken(gateway: Gateway, value: String, exp: Long) {
+        prefs.edit()
+            .putString("token_${gateway.tag}", value)
+            .putLong("token_exp_${gateway.tag}", exp)
+            .apply()
+    }
 
     private val deviceId: String
         get() {
@@ -110,7 +135,13 @@ class MovieBoxEngine(context: Context) {
 
     // ── Signing lives in TrSigner (pure JVM, unit-tested) ───────────────
 
-    private fun signedHeaders(method: String, url: String, body: String?, auth: Boolean): Map<String, String> {
+    private fun signedHeaders(
+        gateway: Gateway,
+        method: String,
+        url: String,
+        body: String?,
+        auth: Boolean,
+    ): Map<String, String> {
         val ts = System.currentTimeMillis()
         val headers = mutableMapOf(
             "User-Agent" to "MovieBox/4.0.02 (Android 14; Pixel 6)",
@@ -134,10 +165,10 @@ class MovieBoxEngine(context: Context) {
             "region" to "IN",
             "lang" to "en",
             "os" to "android",
-            "Referer" to "$BASE_URL/",
+            "Referer" to "${gateway.base}/",
         )
-        val current = token
-        if (auth && current != null && System.currentTimeMillis() < tokenExp) {
+        val current = tokenOf(gateway)
+        if (auth && current != null && System.currentTimeMillis() < tokenExpOf(gateway)) {
             headers["Authorization"] = "Bearer $current"
         }
         return headers
@@ -146,20 +177,21 @@ class MovieBoxEngine(context: Context) {
     // ── Gateway call ────────────────────────────────────────────────────
 
     private suspend fun call(
+        gateway: Gateway,
         method: String,
         path: String,
         params: Map<String, String> = emptyMap(),
         payload: JSONObject? = null,
         auth: Boolean = true,
     ): JSONObject = withContext(Dispatchers.IO) {
-        val query = (params + ("host" to API_HOST)).toSortedMap()
-        val url = "$BASE_URL$path".toHttpUrl().newBuilder().apply {
+        val query = (params + ("host" to gateway.host)).toSortedMap()
+        val url = "${gateway.base}$path".toHttpUrl().newBuilder().apply {
             query.forEach { (name, value) -> addQueryParameter(name, value) }
         }.build().toString()
         val body = payload?.toString()
         val builder = Request.Builder()
             .url(url)
-            .headers(okhttp3.Headers.headersOf(*signedHeaders(method, url, body, auth)
+            .headers(okhttp3.Headers.headersOf(*signedHeaders(gateway, method, url, body, auth)
                 .flatMap { listOf(it.key, it.value) }.toTypedArray()))
         when (method.uppercase()) {
             "POST" -> builder.post((body ?: "").toRequestBody(JSON_MEDIA))
@@ -181,8 +213,11 @@ class MovieBoxEngine(context: Context) {
                 try {
                     val fresh = JSONObject(raw).optString("token")
                     if (fresh.isNotEmpty()) {
-                        token = fresh
-                        tokenExp = System.currentTimeMillis() + 50 * 60 * 1000
+                        saveToken(
+                            gateway,
+                            fresh,
+                            System.currentTimeMillis() + 50 * 60 * 1000,
+                        )
                     }
                 } catch (_: Exception) {
                 }
@@ -210,25 +245,105 @@ class MovieBoxEngine(context: Context) {
             if (path.contains("play-info") || path.contains("resource")) {
                 EngineDiagnostics.record("http", "$method $path -> HTTP ${resp.code}")
             }
+            // Response SHAPE for the playback calls: which keys and
+            // list fields the gateway actually returned (names/counts
+            // only — never values, tokens, cookies or signed URLs), so
+            // an "empty" answer can be told apart from a parse miss.
+            when {
+                path.contains("play-info") -> logShape("play-info", gateway, json)
+                path.contains("resource") -> logShape("resource", gateway, json)
+                path.endsWith("subject-api/get") -> logShape("detail", gateway, json)
+            }
             json
         }
+    }
+
+    /** Compact shape line for one gateway response (see call()). */
+    private fun logShape(stage: String, gateway: Gateway, env: JSONObject) {
+        val listKeys = when (stage) {
+            "play-info" -> listOf("streams", "streamList", "stream_list", "dash", "subTitleList")
+            "detail" -> listOf("resourceDetectors", "resource_detectors")
+            else -> listOf("list", "items", "resources", "resourceList")
+        }
+        val data = env.optJSONObject("data")
+        fun keysOf(obj: JSONObject?): String {
+            if (obj == null) return "-"
+            val names = mutableListOf<String>()
+            val iterator = obj.keys()
+            while (iterator.hasNext() && names.size < 8) names.add(iterator.next())
+            return names.joinToString(",")
+        }
+        fun countIn(obj: JSONObject?, key: String): String {
+            if (obj == null) return "-"
+            return when (val value = obj.opt(key)) {
+                is JSONArray -> value.length().toString()
+                else -> "-"
+            }
+        }
+        val counts = listKeys.joinToString(" ") { key ->
+            "$key=${countIn(data, key)}/${countIn(env, key)}"
+        }
+        val cookie = if (deepHasCookie(env)) "yes" else "no"
+        EngineDiagnostics.record(
+            "shape",
+            "$stage@${gateway.tag} $counts cookieAny=$cookie env[${keysOf(env)}] data[${keysOf(data)}]",
+        )
+    }
+
+    /** True when any signCookie-shaped field anywhere in the payload
+     *  carries a non-empty value (values themselves are never read
+     *  into the log). Bounded walk: depth 5, ~400 nodes. */
+    private fun deepHasCookie(root: Any?, depth: Int = 0, budget: IntArray = intArrayOf(400)): Boolean {
+        if (depth > 5 || budget[0] <= 0) return false
+        when (root) {
+            is JSONObject -> {
+                val iterator = root.keys()
+                while (iterator.hasNext()) {
+                    if (--budget[0] < 0) return false
+                    val key = iterator.next()
+                    val value = root.opt(key)
+                    if ((key == "signCookie" || key == "sign_cookie" || key == "cookie") &&
+                        value is String && value.isNotEmpty()
+                    ) {
+                        return true
+                    }
+                    if (deepHasCookie(value, depth + 1, budget)) return true
+                }
+            }
+
+            is JSONArray -> {
+                for (i in 0 until root.length()) {
+                    if (--budget[0] < 0) return false
+                    if (deepHasCookie(root.opt(i), depth + 1, budget)) return true
+                }
+            }
+        }
+        return false
     }
 
     class EngineException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
     // ── Session ─────────────────────────────────────────────────────────
 
-    suspend fun ensureSession(): Boolean {
-        val current = token
-        if (current != null && System.currentTimeMillis() < tokenExp) return true
-        EngineDiagnostics.record("session", "visitor login start")
+    suspend fun ensureSession(gateway: Gateway): Boolean {
+        val current = tokenOf(gateway)
+        if (current != null && System.currentTimeMillis() < tokenExpOf(gateway)) return true
+        EngineDiagnostics.record("session", "visitor login start via ${gateway.tag}")
         return try {
             val env = call(
+                gateway,
                 "POST",
                 "/wefeed-mobile-bff/user-api/visitor-login",
-                payload = JSONObject()
-                    .put("device_id", deviceId)
-                    .put("deviceId", deviceId),
+                // The API's apig client logs in with an empty body; the
+                // api6 profile keeps the device-id body it has always
+                // used. Both gateways issue the session the same way.
+                payload = if (gateway.tag == "apig") {
+                    JSONObject()
+                } else {
+                    JSONObject()
+                        .put("device_id", deviceId)
+                        .put("deviceId", deviceId)
+                },
                 auth = false,
             )
             val data = env.optJSONObject("data") ?: run {
@@ -242,9 +357,8 @@ class MovieBoxEngine(context: Context) {
                 EngineDiagnostics.record("session", "visitor login fail: no token in response")
                 return false
             }
-            token = fresh
-            tokenExp = System.currentTimeMillis() + 50 * 60 * 1000
-            EngineDiagnostics.record("session", "visitor login ok")
+            saveToken(gateway, fresh, System.currentTimeMillis() + 50 * 60 * 1000)
+            EngineDiagnostics.record("session", "visitor login ok via ${gateway.tag}")
             true
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -258,13 +372,35 @@ class MovieBoxEngine(context: Context) {
         }
     }
 
+    /** One call through the gateways in order (apig first, api6 as
+     *  fallback — the API server's own client order), with a session
+     *  established per gateway. Used by the non-playback engine calls. */
+    private suspend fun callWithGatewayFallback(
+        method: String,
+        path: String,
+        params: Map<String, String> = emptyMap(),
+        payload: JSONObject? = null,
+    ): JSONObject {
+        var lastFailure: Exception? = null
+        for (gateway in gateways) {
+            if (!ensureSession(gateway)) continue
+            try {
+                return call(gateway, method, path, params = params, payload = payload)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                lastFailure = error
+            }
+        }
+        throw lastFailure ?: EngineException("could not establish MovieBox session")
+    }
+
     /**
      * Fetch the MovieBox Music category using the first-party APK contract:
      * POST home/v2/get-list with categoryId, page and pageSize.
      */
     suspend fun musicCategory(page: Int = 1): JSONObject {
-        if (!ensureSession()) throw EngineException("could not establish MovieBox session")
-        return call(
+        return callWithGatewayFallback(
             "POST",
             "/home/v2/get-list",
             payload = JSONObject()
@@ -276,7 +412,6 @@ class MovieBoxEngine(context: Context) {
 
     /** Search MovieBox subjects using the authorized backend's current POST contract. */
     suspend fun searchMusicSubjects(query: String, page: Int = 1): JSONObject {
-        if (!ensureSession()) throw EngineException("could not establish MovieBox session")
         val safePage = page.coerceAtLeast(1)
         val payload = JSONObject()
             .put("keyword", query)
@@ -287,10 +422,10 @@ class MovieBoxEngine(context: Context) {
             .put("type", 0)
             .put("q", query)
         val v2 = runCatching {
-            call("POST", "/wefeed-mobile-bff/subject-api/search/v2", payload = payload)
+            callWithGatewayFallback("POST", "/wefeed-mobile-bff/subject-api/search/v2", payload = payload)
         }.getOrNull()
         if (v2 != null && (!v2.has("code") || v2.optInt("code", -1) == 0)) return v2
-        return call("POST", "/wefeed-mobile-bff/subject-api/search", payload = payload)
+        return callWithGatewayFallback("POST", "/wefeed-mobile-bff/subject-api/search", payload = payload)
     }
 
     // ── Playback resolution ─────────────────────────────────────────────
@@ -298,52 +433,59 @@ class MovieBoxEngine(context: Context) {
     /** Resolve playable streams for a subject; throws when nothing usable. */
     suspend fun resolveStreams(subjectId: String, season: Int = 0, episode: Int = 0): EngineResult {
         EngineDiagnostics.record("resolve", "start subject=$subjectId se=$season ep=$episode")
-        if (!ensureSession()) {
-            EngineDiagnostics.record("resolve", "fail: no session")
-            throw EngineException("MovieBox guest login failed; see app log for gateway status")
-        }
         val params = mutableMapOf("subjectId" to subjectId)
         if (season > 0) params["se"] = season.toString()
         if (episode > 0) params["ep"] = episode.toString()
         var lastFailure: Exception? = null
-        for (path in listOf(
-            "/wefeed-mobile-bff/subject-api/play-info/v2",
-            "/wefeed-mobile-bff/subject-api/play-info",
-        )) {
-            val label = if (path.endsWith("/v2")) "v2" else "v1"
+        // Gateway order mirrors the API server's mobile client: the
+        // apig gateway first (its play-info is tried before the
+        // api6-based client's), then api6 with the full chain again.
+        // Resolution order inside a gateway stays play-info v2 -> v1
+        // -> resources.
+        for (gateway in gateways) {
+            if (!ensureSession(gateway)) {
+                EngineDiagnostics.record("resolve", "no session via ${gateway.tag}")
+                continue
+            }
+            for (path in listOf(
+                "/wefeed-mobile-bff/subject-api/play-info/v2",
+                "/wefeed-mobile-bff/subject-api/play-info",
+            )) {
+                val label = if (path.endsWith("/v2")) "v2" else "v1"
+                try {
+                    val env = call(gateway, "GET", path, params = params)
+                    val result = parsePlayInfo(env)
+                    val hasCookie = result.signCookie.isNotBlank() ||
+                        result.streams.any { it.signCookie.isNotBlank() }
+                    EngineDiagnostics.record(
+                        "play-info",
+                        "$label@${gateway.tag} streams=${result.streams.size} cookie=${if (hasCookie) "yes" else "no"} subs=${result.subtitles.size}",
+                    )
+                    if (result.streams.isNotEmpty()) {
+                        EngineDiagnostics.record("resolve", "ok via play-info $label@${gateway.tag}")
+                        return result
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    lastFailure = error
+                    EngineDiagnostics.record("play-info", "$label@${gateway.tag} fail: ${error.message}")
+                    Log.w(TAG, "MovieBox resolver failed at $path: ${error.message}")
+                }
+            }
             try {
-                val env = call("GET", path, params = params)
-                val result = parsePlayInfo(env.optJSONObject("data") ?: env)
-                val hasCookie = result.signCookie.isNotBlank() ||
-                    result.streams.any { it.signCookie.isNotBlank() }
-                EngineDiagnostics.record(
-                    "play-info",
-                    "$label streams=${result.streams.size} cookie=${if (hasCookie) "yes" else "no"} subs=${result.subtitles.size}",
-                )
-                if (result.streams.isNotEmpty()) {
-                    EngineDiagnostics.record("resolve", "ok via play-info $label")
-                    return result
+                val fromResources = resolveFromResources(gateway, subjectId, season, episode)
+                if (fromResources.streams.isNotEmpty()) {
+                    EngineDiagnostics.record("resolve", "ok via resource@${gateway.tag}")
+                    return fromResources
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 lastFailure = error
-                EngineDiagnostics.record("play-info", "$label fail: ${error.message}")
-                Log.w(TAG, "MovieBox resolver failed at $path: ${error.message}")
+                EngineDiagnostics.record("resource", "fail@${gateway.tag}: ${error.message}")
+                Log.w(TAG, "MovieBox resource resolver failed: ${error.message}")
             }
-        }
-        try {
-            val fromResources = resolveFromResources(subjectId, season, episode)
-            if (fromResources.streams.isNotEmpty()) {
-                EngineDiagnostics.record("resolve", "ok via resource")
-                return fromResources
-            }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: Exception) {
-            lastFailure = error
-            EngineDiagnostics.record("resource", "fail: ${error.message}")
-            Log.w(TAG, "MovieBox resource resolver failed: ${error.message}")
         }
         EngineDiagnostics.record(
             "resolve",
@@ -356,12 +498,105 @@ class MovieBoxEngine(context: Context) {
         )
     }
 
-    private suspend fun resolveFromResources(subjectId: String, season: Int, episode: Int): EngineResult {
-        EngineDiagnostics.record("resource", "attempt se=$season ep=$episode")
+    /**
+     * The resource fallback, aligned with the API server's pipeline:
+     * subject-detail resource detectors FIRST (they carry the current
+     * signed downloadUrl even when resource/v2 has rotated to the
+     * notice placeholder), then resource/v2 itself, with the
+     * resource-position/v2 recovery for items whose only URL is the
+     * anti-piracy notice clip. The old engine dropped notice items on
+     * the floor — exactly the Percy Jackson shape (HTTP 200, zero
+     * usable streams).
+     */
+    private suspend fun resolveFromResources(
+        gateway: Gateway,
+        subjectId: String,
+        season: Int,
+        episode: Int,
+    ): EngineResult {
+        EngineDiagnostics.record("resource", "attempt@${gateway.tag} se=$season ep=$episode")
+        val streams = mutableListOf<EngineStream>()
+        val seen = mutableSetOf<String>()
+        fun addStream(stream: EngineStream) {
+            if (stream.url.isNotEmpty() && seen.add(stream.url)) streams.add(stream)
+        }
+
+        // 1) Detail detectors: GET subject-api/get ->
+        //    resourceDetectors[].resolutionList[] (server:
+        //    _detail_detector_files — downloadUrl before resourceLink,
+        //    entries filtered to the requested season/episode).
+        try {
+            val env = call(
+                gateway,
+                "GET",
+                "/wefeed-mobile-bff/subject-api/get",
+                params = mapOf("subjectId" to subjectId),
+            )
+            val data = env.optJSONObject("data") ?: env
+            val detectors = firstArray(data, "resourceDetectors", "resource_detectors")
+            var detectorStreams = 0
+            if (detectors != null) {
+                for (i in 0 until detectors.length()) {
+                    val detector = detectors.optJSONObject(i) ?: continue
+                    val entries = firstArray(detector, "resolutionList", "resolution_list")
+                    val items: List<JSONObject> = if (entries != null) {
+                        (0 until entries.length()).mapNotNull { entries.optJSONObject(it) }
+                    } else {
+                        listOf(detector)
+                    }
+                    for (item in items) {
+                        val itemSe = item.optIntOrNull("se") ?: item.optIntOrNull("season")
+                        val itemEp = item.optIntOrNull("ep") ?: item.optIntOrNull("episode")
+                        if (season > 0 && itemSe != null && itemSe != season) continue
+                        if (episode > 0 && itemEp != null && itemEp != episode) continue
+                        val url = item.optString("downloadUrl")
+                            .ifEmpty { item.optString("download_url") }
+                            .ifEmpty { item.optString("resourceLink") }
+                            .ifEmpty { item.optString("resource_link") }
+                            .ifEmpty { detector.optString("downloadUrl") }
+                            .ifEmpty { detector.optString("download_url") }
+                            .ifEmpty { detector.optString("resourceLink") }
+                            .ifEmpty { detector.optString("resource_link") }
+                            .ifEmpty { item.optString("url") }
+                            .ifEmpty { detector.optString("url") }
+                        if (url.isEmpty() || EngineManifest.looksLikeNoticeUrl(url)) continue
+                        detectorStreams++
+                        addStream(
+                            EngineStream(
+                                url = url,
+                                resolution = item.optInt(
+                                    "resolution",
+                                    detector.optInt("resolution", 0),
+                                ),
+                                format = item.optString("format", detector.optString("format")),
+                                size = item.optLong(
+                                    "size",
+                                    detector.optLong("totalSize", detector.optLong("total_size", 0)),
+                                ),
+                                signCookie = itemSignCookie(item)
+                                    .ifEmpty { itemSignCookie(detector) },
+                            )
+                        )
+                    }
+                }
+            }
+            EngineDiagnostics.record(
+                "resource",
+                "detail@${gateway.tag} streams=$detectorStreams",
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            EngineDiagnostics.record("resource", "detail@${gateway.tag} fail: ${error.message}")
+        }
+
+        // 2) resource/v2 (server: _mobile_resource_v2 — perPage 40,
+        //    se/ep coerced to >= 1 when either coordinate is set, list
+        //    read from data or the envelope), with notice recovery.
         val params = mutableMapOf(
             "subjectId" to subjectId,
             "page" to "1",
-            "perPage" to "20",
+            "perPage" to "40",
             "all" to "0",
             "startPosition" to "1",
             "endPosition" to "1",
@@ -370,27 +605,36 @@ class MovieBoxEngine(context: Context) {
             "isVip" to "true",
         )
         if (season > 0 || episode > 0) {
-            params["se"] = season.toString()
-            params["epFrom"] = episode.toString()
-            params["epTo"] = episode.toString()
+            params["se"] = (if (season > 0) season else 1).toString()
+            params["epFrom"] = (if (episode > 0) episode else 1).toString()
+            params["epTo"] = (if (episode > 0) episode else 1).toString()
         }
-        val env = call("GET", "/wefeed-mobile-bff/subject-api/resource/v2", params = params)
+        val env = call(gateway, "GET", "/wefeed-mobile-bff/subject-api/resource/v2", params = params)
         val data = env.optJSONObject("data") ?: env
-        val list = firstArray(data, "list", "resources", "items", "resourceList")
-        val streams = mutableListOf<EngineStream>()
+        val list = firstArray(data, "list", "items", "resources", "resourceList")
+            ?: firstArray(env, "list", "items")
+        var resourceStreams = 0
         if (list != null) {
             for (i in 0 until list.length()) {
                 val item = list.optJSONObject(i) ?: continue
                 // Resources name the file under resourceLink/downloadUrl
                 // before the plain url key (same order as the server).
-                val url = item.optString("resourceLink")
+                var url = item.optString("resourceLink")
                     .ifEmpty { item.optString("downloadUrl") }
                     .ifEmpty { item.optString("url") }
                 if (url.isEmpty()) continue
-                // Resources are direct files (no manifest derivation),
-                // but the notice clip is parked here too — drop it.
-                if (EngineManifest.looksLikeNoticeUrl(url)) continue
-                streams.add(
+                // The notice clip is a trap, not a dead end: the server
+                // recovers the real source through resource-position/v2
+                // keyed by the item's resourceId.
+                if (EngineManifest.looksLikeNoticeUrl(url)) {
+                    val resourceId = item.optString("resourceId")
+                        .ifEmpty { item.optString("id") }
+                    val recovered = recoverResourceUrl(gateway, subjectId, resourceId, url)
+                    if (recovered == null) continue
+                    url = recovered
+                }
+                resourceStreams++
+                addStream(
                     EngineStream(
                         url = url,
                         resolution = item.optInt("resolution", 0),
@@ -405,12 +649,77 @@ class MovieBoxEngine(context: Context) {
             ?: data.optString("signCookie")
         EngineDiagnostics.record(
             "resource",
-            "streams=${streams.size} cookie=${if (resultCookie.isNotBlank()) "yes" else "no"}",
+            "v2@${gateway.tag} streams=$resourceStreams total=${streams.size} cookie=${if (resultCookie.isNotBlank()) "yes" else "no"}",
         )
         return EngineResult(
             streams = streams,
             signCookie = resultCookie,
         )
+    }
+
+    /**
+     * resource-position/v2 recovery (server: _recover_mobile_resource):
+     * when resource/v2 parks the anti-piracy notice URL on an item,
+     * reporting that failure returns a replacement mirror for the same
+     * resourceId.
+     */
+    private suspend fun recoverResourceUrl(
+        gateway: Gateway,
+        subjectId: String,
+        resourceId: String,
+        failUrl: String,
+    ): String? {
+        if (resourceId.isEmpty() || failUrl.isEmpty()) return null
+        return try {
+            val env = call(
+                gateway,
+                "GET",
+                "/wefeed-mobile-bff/subject-api/resource-position/v2",
+                params = mapOf(
+                    "subjectId" to subjectId,
+                    "resourceId" to resourceId,
+                    "failUrl" to failUrl,
+                    "failCode" to "404",
+                    "resourceNum" to "0",
+                    "isVip" to "true",
+                ),
+            )
+            val data = env.optJSONObject("data") ?: env
+            val list = firstArray(data, "list", "items") ?: return null
+            var found: String? = null
+            for (i in 0 until list.length()) {
+                val item = list.optJSONObject(i) ?: continue
+                val url = item.optString("resourceLink")
+                    .ifEmpty { item.optString("url") }
+                    .ifEmpty { item.optString("downloadUrl") }
+                if (url.isNotEmpty() && !EngineManifest.looksLikeNoticeUrl(url)) {
+                    found = url
+                    break
+                }
+            }
+            EngineDiagnostics.record(
+                "resource",
+                "recover@${gateway.tag} ${if (found != null) "ok" else "empty"}",
+            )
+            found
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            EngineDiagnostics.record("resource", "recover@${gateway.tag} fail: ${error.message}")
+            null
+        }
+    }
+
+    /** optInt that distinguishes "absent" (null) from a real 0. */
+    private fun JSONObject.optIntOrNull(key: String): Int? =
+        if (has(key) && !isNull(key)) optInt(key) else null
+
+    /** First plausible resolution in a "720" / "360,480,720" / "1080p" string. */
+    private fun parseResolutionText(raw: String?): Int {
+        if (raw.isNullOrBlank()) return 0
+        return Regex("\\d{3,4}").findAll(raw)
+            .mapNotNull { it.value.toIntOrNull() }
+            .maxOrNull() ?: 0
     }
 
     /** A stream item's own signCookie (play-info/resource issue one per item). */
@@ -419,9 +728,52 @@ class MovieBoxEngine(context: Context) {
             .ifEmpty { item.optString("sign_cookie") }
             .ifEmpty { item.optString("cookie") }
 
-    private fun parsePlayInfo(data: JSONObject): EngineResult {
-        val list = firstArray(data, "streamList", "streams", "stream_list")
+    /**
+     * Parse a play-info envelope. The API server's client reads the
+     * stream lists from BOTH the envelope and its nested data object
+     * (whichever carries them) and treats a "dash" list as a stream
+     * source in its own right; the old engine read only data and only
+     * streamList/streams, so an envelope-shaped answer parsed as zero
+     * streams. First candidate carrying either list wins.
+     */
+    private fun parsePlayInfo(env: JSONObject): EngineResult {
+        val nested = env.optJSONObject("data")
+        val candidates = listOfNotNull(nested, env).distinct()
+        for (candidate in candidates) {
+            val dash = firstArray(candidate, "dash")
+            val list = firstArray(candidate, "streamList", "streams", "stream_list")
+            if (dash == null && list == null) continue
+            return parsePlayInfoCandidate(candidate, dash, list)
+        }
+        return EngineResult(
+            streams = emptyList(),
+            signCookie = nested?.optString("signCookie") ?: env.optString("signCookie"),
+        )
+    }
+
+    private fun parsePlayInfoCandidate(
+        data: JSONObject,
+        dash: JSONArray?,
+        list: JSONArray?,
+    ): EngineResult {
         val streams = mutableListOf<EngineStream>()
+        if (dash != null) {
+            for (i in 0 until dash.length()) {
+                val item = dash.optJSONObject(i) ?: continue
+                val url = item.optString("url")
+                if (url.isEmpty() || EngineManifest.looksLikeNoticeUrl(url)) continue
+                streams.add(
+                    EngineStream(
+                        url = url,
+                        resolution = parseResolutionText(
+                            item.optString("resolutions", item.optString("resolution"))
+                        ),
+                        format = "dash",
+                        signCookie = itemSignCookie(item),
+                    )
+                )
+            }
+        }
         if (list != null) {
             for (i in 0 until list.length()) {
                 val item = list.optJSONObject(i) ?: continue
@@ -510,8 +862,6 @@ class MovieBoxEngine(context: Context) {
     }
 
     companion object {
-        private const val BASE_URL = "https://api6.aoneroom.com"
-        private const val API_HOST = "api6.aoneroom.com"
         private const val APP_ID = "4U01pxRu278GqCZKY9"
         private const val TAG = "MovieBoxEngine"
         private val JSON_MEDIA = "application/json;charset=UTF-8".toMediaType()

@@ -35,6 +35,11 @@ data class MusicUiState(
     val shuffle: Boolean = false,
     val repeatMode: Int = Player.REPEAT_MODE_OFF,
     val videoMode: Boolean = false,
+    /** Last playback failure, shown to the user with a retry action.
+     *  Set by onPlayerError; cleared when a new play starts or the
+     *  player reaches READY — the UI must never imply a track is
+     *  playing when it actually errored. */
+    val playbackError: String? = null,
 )
 
 /**
@@ -78,10 +83,16 @@ object MusicController {
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) = syncFromPlayer()
         override fun onPlaybackStateChanged(state: Int) {
+            if (state == Player.STATE_READY && _state.value.playbackError != null) {
+                _state.value = _state.value.copy(playbackError = null)
+            }
             syncFromPlayer()
             if (state == Player.STATE_ENDED && _state.value.current?.source == MusicSource.NATIVE) next()
         }
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            if (_state.value.playbackError != null) {
+                _state.value = _state.value.copy(playbackError = null)
+            }
             syncFromPlayer()
             // The engine signCookie belongs to native tracks only; drop
             // it as soon as anything else takes over.
@@ -93,9 +104,26 @@ object MusicController {
         override fun onRepeatModeChanged(repeatMode: Int) = syncFromPlayer()
         override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) = syncFromPlayer()
         override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+            // Record WHERE it failed (gateway path + format), not just
+            // the exception: audio vs video mode take different gateway
+            // contracts, and the v2.1.6 log line could not tell them
+            // apart. Then surface it — the UI shows this message with a
+            // retry instead of leaving a false "playing" state up.
+            val failed = _state.value.current
+            val formatLabel = if (_state.value.videoMode) "mp4" else "mp3"
+            val path = when {
+                failed == null -> "unknown"
+                failed.source == MusicSource.YTM ->
+                    "music/ytm-stream/${failed.id} format=$formatLabel"
+
+                else -> "engine-native subject=${failed.id}"
+            }
             EngineDiagnostics.record(
                 "music",
-                "playback error: ${error.errorCodeName}: ${error.message}",
+                "playback error ${error.errorCodeName} at $path: ${error.message}",
+            )
+            _state.value = _state.value.copy(
+                playbackError = "Playback failed (${error.errorCodeName}). Check your connection and retry.",
             )
             syncFromPlayer()
         }
@@ -103,6 +131,9 @@ object MusicController {
 
     fun playQueue(tracks: List<MusicTrack>, startIndex: Int, video: Boolean = false) {
         if (controller == null || tracks.isEmpty()) return
+        if (_state.value.playbackError != null) {
+            _state.value = _state.value.copy(playbackError = null)
+        }
         val index = startIndex.coerceIn(0, tracks.lastIndex)
         val track = tracks[index]
         if (track.source != MusicSource.NATIVE) {
@@ -233,6 +264,32 @@ object MusicController {
         player.play()
         _state.value = _state.value.copy(queue = listOf(track), upNext = emptyList(), videoMode = false)
         syncFromPlayer()
+    }
+
+    /** Re-run the failed item: YTM queues are rebuilt from the queue
+     *  (fresh gateway URLs), native tracks re-resolve, anything else
+     *  simply re-prepares. Wired to the error banner's Retry button. */
+    fun retryCurrent() {
+        val player = controller ?: return
+        val queue = _state.value.queue
+        val current = _state.value.current
+        _state.value = _state.value.copy(playbackError = null)
+        if (queue.isNotEmpty() && current != null) {
+            val index = queue.indexOfFirst {
+                it.id == current.id && it.source == current.source
+            }
+            playQueue(queue, if (index >= 0) index else 0, _state.value.videoMode)
+        } else {
+            player.prepare()
+            player.play()
+        }
+        syncFromPlayer()
+    }
+
+    fun clearPlaybackError() {
+        if (_state.value.playbackError != null) {
+            _state.value = _state.value.copy(playbackError = null)
+        }
     }
 
     fun togglePlayPause() {
