@@ -24,6 +24,6 @@ object AppGraph {
         settings = SettingsStore(appContext)
         auth = AuthRepository(settings)
         downloads = DavexDownloadManager(appContext, settings)
-        music = MusicRepository(NetworkGraph.api, NetworkGraph.ytmProvider)
+        music = MusicRepository(NetworkGraph.api, NetworkGraph.ytmProvider, NetworkGraph.obito)
     }
 }

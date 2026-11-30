@@ -10,6 +10,9 @@ data class MusicTrack(
     val durationSeconds: Int? = null,
     val thumbnail: String? = null,
     val source: MusicSource = MusicSource.YTM,
+    /** Non-null for shelf entries that open a collection instead of
+     * playing: "album", "playlist" or "artist". */
+    val collection: String? = null,
 ) {
     val durationLabel: String?
         get() = durationSeconds?.let { total ->

@@ -8,6 +8,7 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import com.davex.movies.data.AppGraph
 import com.davex.movies.data.engine.EngineDiagnostics
 import com.davex.movies.data.engine.EnginePlayback
 import com.davex.movies.data.engine.MovieBoxEngine
@@ -124,6 +125,7 @@ object MusicController {
             player.prepare()
             player.play()
             syncFromPlayer()
+            if (tracks.size == 1) extendQueueWithRadio(track)
             return
         }
         if (tracks.any { it.source != MusicSource.NATIVE }) return
@@ -141,6 +143,34 @@ object MusicController {
             player.prepare()
             player.play()
             syncFromPlayer()
+        }
+    }
+
+    /**
+     * A single-track play gets its Up Next from Obito's radio queue
+     * (/youtube/music/next), like the website's player: the songs are
+     * appended to the session player's queue and the Up Next list.
+     */
+    private fun extendQueueWithRadio(track: MusicTrack) {
+        scope.launch {
+            val radio = runCatching { AppGraph.music.ytmNext(track.id) }
+                .getOrDefault(emptyList())
+                .filter { it.id != track.id && it.collection == null }
+                .take(12)
+            if (radio.isEmpty()) return@launch
+            // Only extend if that single track is still the queue.
+            val currentQueue = _state.value.queue
+            if (currentQueue.size != 1 || currentQueue.first().id != track.id) return@launch
+            val player = controller ?: return@launch
+            player.addMediaItems(
+                radio.map { item ->
+                    item.toMediaItem(false, MusicRepository.streamUrl(item.id, false))
+                }
+            )
+            _state.value = _state.value.copy(
+                queue = currentQueue + radio,
+                upNext = radio.take(12),
+            )
         }
     }
 

@@ -16,6 +16,10 @@ object NetworkGraph {
 
     const val BASE_URL = "https://davexobitomovieapi.devs.surf/"
 
+    /** Obito Tech APIs — Davex's own API service, called directly only
+     * where the movie API has no wrap for a working endpoint. */
+    const val OBITO_BASE_URL = "https://obitotechapis.devs.surf/"
+
     val json: Json = Json {
         ignoreUnknownKeys = true
         coerceInputValues = true
@@ -56,6 +60,16 @@ object NetworkGraph {
             .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
             .build()
             .create(YtmProviderApi::class.java)
+    }
+
+    /** Obito Tech APIs, direct (music search / lyrics / next / artist). */
+    val obito: ObitoApi by lazy {
+        Retrofit.Builder()
+            .baseUrl(OBITO_BASE_URL)
+            .client(okHttp)
+            .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
+            .build()
+            .create(ObitoApi::class.java)
     }
 
     val repository: DavexRepository by lazy { DavexRepository(api, siteApi) }

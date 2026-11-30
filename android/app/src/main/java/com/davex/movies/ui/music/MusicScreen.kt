@@ -151,19 +151,26 @@ fun MusicScreen(
                         Column {
                             ShelfTitle(title = shelf.title, movieBoxBadge = false)
                             Spacer(Modifier.height(8.dp))
+                            val playable = shelf.tracks.filter { it.collection == null }
                             shelf.tracks.take(12).forEach { track ->
                                 TrackRow(
                                     track = track,
-                                    onClick = { MusicController.playQueue(shelf.tracks, shelf.tracks.indexOf(track)) },
+                                    onClick = {
+                                        if (track.collection != null) {
+                                            viewModel.openCollection(track)
+                                        } else {
+                                            MusicController.playQueue(playable, playable.indexOf(track))
+                                        }
+                                    },
                                 )
                             }
-                            if (shelf.tracks.size > 1) {
+                            if (playable.size > 1) {
                                 Text(
                                     text = "Play all",
                                     color = MaterialTheme.colorScheme.primary,
                                     style = MaterialTheme.typography.labelLarge,
                                     modifier = Modifier
-                                        .clickable { MusicController.playQueue(shelf.tracks, 0) }
+                                        .clickable { MusicController.playQueue(playable, 0) }
                                         .padding(horizontal = 16.dp, vertical = 8.dp),
                                 )
                             }

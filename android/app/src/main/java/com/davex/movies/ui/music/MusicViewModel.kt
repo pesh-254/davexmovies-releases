@@ -64,6 +64,22 @@ class MusicViewModel : ViewModel() {
         }
     }
 
+    /** Open an album / playlist / artist shelf entry as a track list. */
+    fun openCollection(entry: MusicTrack) {
+        val kind = entry.collection ?: return
+        searchJob?.cancel()
+        _state.value = _state.value.copy(
+            resultTitle = entry.title,
+            results = emptyList(),
+            resultsLoading = true,
+        )
+        searchJob = viewModelScope.launch {
+            val results = runCatching { AppGraph.music.collectionTracks(kind, entry.id) }
+                .getOrDefault(emptyList())
+            _state.value = _state.value.copy(results = results, resultsLoading = false)
+        }
+    }
+
     fun search(query: String) {
         searchJob?.cancel()
         if (query.isBlank()) {

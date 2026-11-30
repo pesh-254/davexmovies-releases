@@ -183,6 +183,36 @@ interface SiteApiService {
 }
 
 /**
+ * Obito Tech APIs (https://obitotechapis.devs.surf) — Davex's own API
+ * service, called directly only for the working YouTube Music endpoints
+ * the movie API does not wrap yet: music search, lyrics, up-next queue
+ * and artist pages. Everything else Obito-backed (music home, streams,
+ * downloads, the whole NSFW set) is fronted by the movie API above.
+ */
+interface ObitoApi {
+
+    /** { result: { results: [song objects with video_id] } } */
+    @GET("youtube/music/search")
+    suspend fun ytmSearch(
+        @Query("q") query: String,
+        @Query("type") type: String = "songs",
+        @Query("limit") limit: Int = 25,
+    ): JsonObject
+
+    /** { result: { lyrics: [line, ...] } } */
+    @GET("youtube/music/lyrics/{id}")
+    suspend fun ytmLyrics(@Path("id") videoId: String): JsonObject
+
+    /** { result: { items: [song objects] } } — the Up Next radio queue. */
+    @GET("youtube/music/next/{id}")
+    suspend fun ytmNext(@Path("id") videoId: String): JsonObject
+
+    /** { result: { top_tracks: [song objects] } } */
+    @GET("youtube/music/artist/{id}")
+    suspend fun ytmArtist(@Path("id") artistId: String): JsonObject
+}
+
+/**
  * The YTM provider the site uses directly for radio (Up Next) and lyrics:
  * https://ytm.xcasper.space/api
  */
