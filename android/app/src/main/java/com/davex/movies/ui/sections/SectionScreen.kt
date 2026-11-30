@@ -3,6 +3,8 @@ package com.davex.movies.ui.sections
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -10,12 +12,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -136,13 +140,55 @@ private fun SectionContent(
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(26.dp),
+                        verticalArrangement = Arrangement.spacedBy(
+                            if (family == "adults") 18.dp else 26.dp
+                        ),
                     ) {
-                        itemsIndexed(current.sections, key = { index, section -> index to section.title }) { _, section ->
-                            SectionRail(
-                                section = section,
-                                onItemClick = { onItemClick(it, family) },
-                            )
+                        current.sections.forEachIndexed { index, section ->
+                            if (family == "adults" && index == 0 && section.items.isNotEmpty()) {
+                                // Adults lead section: it must cover
+                                // downwards, not just sideways — a
+                                // 3-column poster grid over the section's
+                                // full item list (title row + one lazy
+                                // item per grid row). Keyed on the Adults
+                                // family + first position only; every
+                                // other section keeps its rail.
+                                item(key = "lead-title-${section.title}") {
+                                    Text(
+                                        text = section.title,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        modifier = Modifier.padding(horizontal = 16.dp),
+                                    )
+                                }
+                                val rows = section.items.chunked(3)
+                                items(rows, key = { row -> "lead-${row.first().id}" }) { rowItems ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        rowItems.forEach { gridItem ->
+                                            PosterCard(
+                                                item = gridItem,
+                                                onClick = { onItemClick(it, family) },
+                                                modifier = Modifier.weight(1f),
+                                                fillWidth = true,
+                                            )
+                                        }
+                                        repeat(3 - rowItems.size) {
+                                            Spacer(Modifier.weight(1f))
+                                        }
+                                    }
+                                }
+                            } else {
+                                item(key = "rail-$index-${section.title}") {
+                                    SectionRail(
+                                        section = section,
+                                        onItemClick = { onItemClick(it, family) },
+                                    )
+                                }
+                            }
                         }
                     }
                 }

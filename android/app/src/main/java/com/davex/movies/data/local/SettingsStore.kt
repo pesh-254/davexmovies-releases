@@ -95,6 +95,21 @@ class SettingsStore(context: Context) {
             .firstOrNull { it.subjectId == subjectId && it.season == season && it.episode == episode }
             ?.positionMs ?: 0L
 
+    /** Remove one Continue Watching entry (the × on its card). */
+    suspend fun removeContinueWatching(subjectId: String, season: Int?, episode: Int?) {
+        val next = continueWatching.first().filterNot {
+            it.subjectId == subjectId && it.season == season && it.episode == episode
+        }
+        store.edit {
+            it[KEY_CONTINUE] = json.encodeToString(ListSerializer(ContinueWatchingEntry.serializer()), next)
+        }
+    }
+
+    /** Empty the whole Continue Watching registry ("Clear all"). */
+    suspend fun clearContinueWatching() {
+        store.edit { it.remove(KEY_CONTINUE) }
+    }
+
     // ── Downloads registry ────────────────────────────────────────────
     val downloads: Flow<List<DownloadRecord>> = store.data.map { prefs ->
         decodeList(prefs[KEY_DOWNLOADS], DownloadRecord.serializer())

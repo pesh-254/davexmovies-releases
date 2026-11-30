@@ -522,7 +522,20 @@ private fun PlayerScreen(
                 // through Davex's API below and never touch the engine.
                 if (kind != "live" && !isObitoItem && !engineTried) {
                     engineTried = true
-                    val result = engine.resolveStreams(subjectId, selectedSeasonNumber, selectedEpisodeNumber)
+                    // A series play must never resolve with ep=0: when
+                    // a season is chosen but no episode is (empty
+                    // seasons payload, race before the picker lands),
+                    // play that season's first episode. Movies keep
+                    // season/episode 0. The engine coerces the same
+                    // way as a backstop.
+                    val effectiveEpisodeNumber = when {
+                        selectedEpisodeNumber > 0 -> selectedEpisodeNumber
+                        selectedSeasonNumber > 0 ->
+                            seasons.firstOrNull { it.number == selectedSeasonNumber }
+                                ?.episodes?.firstOrNull()?.number ?: 1
+                        else -> selectedEpisodeNumber
+                    }
+                    val result = engine.resolveStreams(subjectId, selectedSeasonNumber, effectiveEpisodeNumber)
                     currentCoroutineContext().ensureActive()
                     if (result.streams.isNotEmpty()) engineResult = result
                 }
@@ -1137,7 +1150,7 @@ private fun PlayerScreen(
                 Button(onClick = { engineTried = false; reloadKey++ }) { Text("Retry") }
                 // The engine's last steps, small and screenshot-able:
                 // this is what support needs when a stream fails.
-                val diagTail = EngineDiagnostics.summary(6)
+                val diagTail = EngineDiagnostics.summary(10)
                 if (diagTail.isNotBlank()) {
                     Text(
                         text = diagTail,

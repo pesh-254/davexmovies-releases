@@ -225,6 +225,15 @@ fun ProfileScreen(
                 )
             },
             leadingContent = { Icon(Icons.Filled.History, contentDescription = null) },
+            trailingContent = if (continueWatching.isNotEmpty()) {
+                {
+                    TextButton(
+                        onClick = { scope.launch { AppGraph.settings.clearContinueWatching() } },
+                    ) { Text("Clear all") }
+                }
+            } else {
+                null
+            },
         )
         if (continueWatching.isNotEmpty()) {
             LazyRow(
@@ -248,6 +257,15 @@ fun ProfileScreen(
                                     episode = entry.episode,
                                 )
                             )
+                        },
+                        onRemove = {
+                            scope.launch {
+                                AppGraph.settings.removeContinueWatching(
+                                    entry.subjectId,
+                                    entry.season,
+                                    entry.episode,
+                                )
+                            }
                         },
                     )
                 }

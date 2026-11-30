@@ -3,6 +3,7 @@ package com.davex.movies.music
 import android.content.ComponentName
 import android.content.Context
 import android.net.Uri
+import android.os.SystemClock
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
@@ -55,6 +56,13 @@ object MusicController {
     private var controller: MediaController? = null
     private var appContext: Context? = null
     private var positionJob: Job? = null
+    // Auto-recovery bookkeeping (v2.1.8): the gateway can answer a
+    // cold track with HTTP 200 and zero bytes, which leaves the
+    // player buffering at 0:00 forever without an error. One silent
+    // retry per media item with the alternate gateway format
+    // (mp4 <-> mp3) runs before any error is surfaced.
+    private var autoRetriedMediaId: String? = null
+    private var bufferingSinceMs: Long = 0L
     private var activeQueueIndex = 0
 
     private val _state = MutableStateFlow(MusicUiState())
@@ -90,6 +98,7 @@ object MusicController {
             if (state == Player.STATE_ENDED && _state.value.current?.source == MusicSource.NATIVE) next()
         }
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            bufferingSinceMs = 0L
             if (_state.value.playbackError != null) {
                 _state.value = _state.value.copy(playbackError = null)
             }
@@ -122,6 +131,12 @@ object MusicController {
                 "music",
                 "playback error ${error.errorCodeName} at $path: ${error.message}",
             )
+            // One silent recovery attempt with the alternate gateway
+            // format before the user ever sees an error.
+            if (alternateFormatRetry("error ${error.errorCodeName}")) {
+                syncFromPlayer()
+                return
+            }
             _state.value = _state.value.copy(
                 playbackError = "Playback failed (${error.errorCodeName}). Check your connection and retry.",
             )
@@ -148,6 +163,9 @@ object MusicController {
                 videoMode = video,
             )
             EnginePlayback.setCookie(null)
+            // A user-initiated play earns a fresh auto-retry budget.
+            autoRetriedMediaId = null
+            bufferingSinceMs = 0L
             val player = controller ?: return
             val items = tracks.map { item ->
                 item.toMediaItem(video, MusicRepository.streamUrl(item.id, video))
@@ -292,6 +310,45 @@ object MusicController {
         }
     }
 
+    /**
+     * Silent one-shot recovery for a YTM gateway item: rebuild the
+     * current media item with the ALTERNATE gateway format (an mp4
+     * request retried as mp3, an mp3 request as mp4) and play on.
+     * Returns false when the retry does not apply (native/local item)
+     * or was already spent on this media item — the caller then
+     * surfaces the error, and the manual Retry stays the final
+     * fallback. Both attempts land in the diagnostics log.
+     */
+    private fun alternateFormatRetry(reason: String): Boolean {
+        val player = controller ?: return false
+        val track = _state.value.current ?: return false
+        if (track.source != MusicSource.YTM) return false
+        val mediaItem = player.currentMediaItem ?: return false
+        val mediaId = mediaItem.mediaId
+        // Downloaded files play from content:// URIs, not the gateway.
+        if (mediaId.startsWith("LOCAL:") || track.id.startsWith("content://")) return false
+        if (autoRetriedMediaId == mediaId) return false
+        autoRetriedMediaId = mediaId
+        bufferingSinceMs = 0L
+        val alternateVideo = !_state.value.videoMode
+        val alternateFormat = if (alternateVideo) "mp4" else "mp3"
+        EngineDiagnostics.record(
+            "music",
+            "auto-retry format=$alternateFormat after $reason for music/ytm-stream/${track.id}",
+        )
+        val alternateUrl = MusicRepository.streamUrl(track.id, alternateVideo)
+        player.replaceMediaItem(
+            player.currentMediaItemIndex,
+            track.toMediaItem(_state.value.videoMode, alternateUrl),
+        )
+        if (_state.value.playbackError != null) {
+            _state.value = _state.value.copy(playbackError = null)
+        }
+        player.prepare()
+        player.play()
+        return true
+    }
+
     fun togglePlayPause() {
         val player = controller ?: return
         if (player.isPlaying) player.pause() else player.play()
@@ -418,6 +475,28 @@ object MusicController {
             while (true) {
                 delay(500)
                 val player = controller ?: continue
+                // Stall detection: a YTM item stuck BUFFERING at
+                // position 0 for over 20s is the gateway's 200/empty
+                // answer — no error will ever arrive, so run the same
+                // alternate-format retry the error path uses.
+                val stalled = player.playbackState == Player.STATE_BUFFERING &&
+                    player.playWhenReady &&
+                    player.currentPosition <= 0L &&
+                    _state.value.current?.source == MusicSource.YTM
+                if (stalled) {
+                    if (bufferingSinceMs == 0L) {
+                        bufferingSinceMs = SystemClock.elapsedRealtime()
+                    } else if (SystemClock.elapsedRealtime() - bufferingSinceMs > 20_000) {
+                        bufferingSinceMs = 0L
+                        EngineDiagnostics.record(
+                            "music",
+                            "stall>20s at position 0 for music/ytm-stream/${_state.value.current?.id}",
+                        )
+                        alternateFormatRetry("stall>20s")
+                    }
+                } else if (bufferingSinceMs != 0L) {
+                    bufferingSinceMs = 0L
+                }
                 if (player.isPlaying) {
                     _state.value = _state.value.copy(
                         positionMs = player.currentPosition.coerceAtLeast(0),

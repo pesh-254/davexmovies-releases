@@ -11,12 +11,18 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -36,11 +42,18 @@ fun PosterCard(
     item: TitleItem,
     onClick: (TitleItem) -> Unit,
     modifier: Modifier = Modifier,
+    /** Grid cells (Adults lead grid) size by weight instead of the
+     *  fixed rail width. */
+    fillWidth: Boolean = false,
 ) {
     Column(
-        modifier = modifier
-            .width(118.dp)
-            .clickable { onClick(item) }
+        modifier = if (fillWidth) {
+            modifier.clickable { onClick(item) }
+        } else {
+            modifier
+                .width(118.dp)
+                .clickable { onClick(item) }
+        }
     ) {
         Box(
             modifier = Modifier
@@ -72,7 +85,11 @@ fun PosterCard(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
-        val meta = listOfNotNull(item.year, item.rating?.let { "★ $it" }).joinToString("  ")
+        val meta = listOfNotNull(
+            item.year,
+            item.durationLabel,
+            item.rating?.let { "★ $it" },
+        ).joinToString("  ")
         if (meta.isNotBlank()) {
             Text(
                 text = meta,
@@ -102,7 +119,7 @@ fun SectionRail(
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
         ) {
-            itemsIndexed(section.items, key = { index, item -> index to item.id }) { _, item ->
+            items(section.items, key = { it.id }) { item ->
                 PosterCard(item = item, onClick = onItemClick)
             }
         }
@@ -175,6 +192,8 @@ fun ContinueWatchingCard(
     entry: com.davex.movies.data.local.ContinueWatchingEntry,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    /** When set, a × button on the poster removes this entry. */
+    onRemove: (() -> Unit)? = null,
 ) {
     Column(
         modifier = modifier
@@ -210,6 +229,23 @@ fun ContinueWatchingCard(
                         .height(4.dp)
                         .background(MaterialTheme.colorScheme.primary),
                 )
+            }
+            if (onRemove != null) {
+                IconButton(
+                    onClick = onRemove,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(4.dp)
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)),
+                ) {
+                    Icon(
+                        Icons.Filled.Close,
+                        contentDescription = "Remove from Continue Watching",
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
             }
         }
         Spacer(Modifier.height(6.dp))

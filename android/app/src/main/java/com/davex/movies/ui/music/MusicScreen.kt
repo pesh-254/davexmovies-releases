@@ -312,7 +312,10 @@ private fun MusicShelfCard(
             overflow = TextOverflow.Ellipsis,
         )
         Text(
-            text = track.artist,
+            text = listOfNotNull(
+                track.artist.takeIf { it.isNotBlank() },
+                track.durationLabel,
+            ).joinToString(" · "),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,

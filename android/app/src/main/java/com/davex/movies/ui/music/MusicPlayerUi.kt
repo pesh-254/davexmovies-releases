@@ -35,6 +35,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -165,12 +166,22 @@ fun MusicFullPlayer(onClose: () -> Unit) {
 
     Dialog(
         onDismissRequest = onClose,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        // No window dim: the player is a full-brightness surface like
+        // the website's — the default Dialog dim bled through the
+        // uncovered window strips and washed the whole screen out.
+        properties = DialogProperties(usePlatformDefaultWidth = false, dimAmount = 0f),
     ) {
+        // Surface pins the background AND the content color, so every
+        // title, time label and control renders at full opacity
+        // instead of inheriting the dialog window's dimmed defaults.
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.background,
+            contentColor = MaterialTheme.colorScheme.onBackground,
+        ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background)
                 .padding(20.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -180,6 +191,7 @@ fun MusicFullPlayer(onClose: () -> Unit) {
                 Text(
                     text = "Now Playing",
                     style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onBackground,
                     modifier = Modifier.weight(1f),
                 )
                 if (track != null && track.source == MusicSource.YTM) {
@@ -226,7 +238,7 @@ fun MusicFullPlayer(onClose: () -> Unit) {
                 ) {
                     if (track?.thumbnail != null) {
                         AsyncImage(
-                            model = track.thumbnail,
+                            model = hdArtworkUrl(track.thumbnail),
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize(),
@@ -239,6 +251,7 @@ fun MusicFullPlayer(onClose: () -> Unit) {
             Text(
                 text = track?.title ?: "",
                 style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onBackground,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -266,8 +279,16 @@ fun MusicFullPlayer(onClose: () -> Unit) {
                 ),
             )
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(formatTime(state.positionMs), style = MaterialTheme.typography.bodySmall)
-                Text(formatTime(state.durationMs), style = MaterialTheme.typography.bodySmall)
+                Text(
+                    formatTime(state.positionMs),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onBackground,
+                )
+                Text(
+                    formatTime(state.durationMs),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onBackground,
+                )
             }
 
             Row(
@@ -315,7 +336,11 @@ fun MusicFullPlayer(onClose: () -> Unit) {
 
             if (state.upNext.isNotEmpty()) {
                 Spacer(Modifier.height(16.dp))
-                Text("Up Next", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Up Next",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onBackground,
+                )
                 Spacer(Modifier.height(8.dp))
                 LazyColumn(
                     modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
@@ -357,6 +382,7 @@ fun MusicFullPlayer(onClose: () -> Unit) {
                 }
             }
         }
+        }
     }
 
     if (showLyrics) {
@@ -379,6 +405,18 @@ private fun formatTime(ms: Long): String {
     if (ms <= 0) return "0:00"
     val totalSeconds = ms / 1000
     return "%d:%02d".format(totalSeconds / 60, totalSeconds % 60)
+}
+
+/**
+ * YTM thumbnails arrive at list size (=w60-h60); ask Google's image
+ * CDN for a player-sized render so the full-player artwork is crisp
+ * instead of an upscaled blur. Non-Google URLs pass through as-is.
+ */
+private fun hdArtworkUrl(url: String?): String? {
+    if (url == null || !url.contains("googleusercontent.com")) return url
+    return url
+        .replace(Regex("=w\\d+-h\\d+(-[a-z0-9-]+)?"), "=w540-h540-l90-rj")
+        .replace(Regex("=s\\d+(-[a-z0-9-]+)?"), "=s540")
 }
 
 /**

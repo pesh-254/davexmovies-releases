@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -34,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,11 +46,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
+import com.davex.movies.data.AppGraph
 import com.davex.movies.data.model.TitleItem
 import com.davex.movies.ui.components.ContinueWatchingCard
 import com.davex.movies.ui.components.ErrorState
 import com.davex.movies.ui.components.LoadingState
 import com.davex.movies.ui.components.SectionRail
+import kotlinx.coroutines.launch
 import com.davex.movies.ui.navigation.AppSection
 import com.davex.movies.ui.player.PlayerActivity
 
@@ -71,6 +73,7 @@ fun HomeScreen(
     val category by viewModel.category.collectAsState()
     val continueWatching by viewModel.continueWatching.collectAsState()
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -148,6 +151,15 @@ fun HomeScreen(
                                                 )
                                             )
                                         },
+                                        onRemove = {
+                                            scope.launch {
+                                                AppGraph.settings.removeContinueWatching(
+                                                    entry.subjectId,
+                                                    entry.season,
+                                                    entry.episode,
+                                                )
+                                            }
+                                        },
                                     )
                                 }
                             }
@@ -155,7 +167,7 @@ fun HomeScreen(
                     }
                 }
 
-                itemsIndexed(current.sections, key = { index, section -> index to section.title }) { _, section ->
+                items(current.sections, key = { it.title }) { section ->
                     SectionRail(section = section, onItemClick = onItemClick)
                 }
             }

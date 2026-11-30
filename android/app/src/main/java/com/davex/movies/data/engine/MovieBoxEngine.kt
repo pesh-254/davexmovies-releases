@@ -184,7 +184,14 @@ class MovieBoxEngine(context: Context) {
         payload: JSONObject? = null,
         auth: Boolean = true,
     ): JSONObject = withContext(Dispatchers.IO) {
-        val query = (params + ("host" to gateway.host)).toSortedMap()
+        // The ?host= routing parameter is an APIG convention — the
+        // server's apig client sends it, its api6 client never does.
+        // Sending host=api6.aoneroom.com to api6 made resource/v2
+        // answer HTTP 400 (an outright param rejection) while other
+        // calls tolerated it, so only apig calls carry it now.
+        val query = (
+            if (gateway.tag == "apig") params + ("host" to gateway.host) else params
+            ).toSortedMap()
         val url = "${gateway.base}$path".toHttpUrl().newBuilder().apply {
             query.forEach { (name, value) -> addQueryParameter(name, value) }
         }.build().toString()
@@ -266,11 +273,11 @@ class MovieBoxEngine(context: Context) {
             else -> listOf("list", "items", "resources", "resourceList")
         }
         val data = env.optJSONObject("data")
-        fun keysOf(obj: JSONObject?): String {
+        fun keysOf(obj: JSONObject?, cap: Int = 8): String {
             if (obj == null) return "-"
             val names = mutableListOf<String>()
             val iterator = obj.keys()
-            while (iterator.hasNext() && names.size < 8) names.add(iterator.next())
+            while (iterator.hasNext() && names.size < cap) names.add(iterator.next())
             return names.joinToString(",")
         }
         fun countIn(obj: JSONObject?, key: String): String {
@@ -284,9 +291,31 @@ class MovieBoxEngine(context: Context) {
             "$key=${countIn(data, key)}/${countIn(env, key)}"
         }
         val cookie = if (deepHasCookie(env)) "yes" else "no"
+        // For the detail call, also name the KEYS inside the first
+        // resource detector and its first resolution entry (names
+        // only, never values): a detector that parses as zero streams
+        // can then be told apart from a field-name miss in one shot.
+        var detectorKeys = ""
+        if (stage == "detail") {
+            val detectors = data?.optJSONArray("resourceDetectors")
+                ?: data?.optJSONArray("resource_detectors")
+                ?: env.optJSONArray("resourceDetectors")
+                ?: env.optJSONArray("resource_detectors")
+            val detector = detectors?.optJSONObject(0)
+            if (detector != null) {
+                detectorKeys = " det0[${keysOf(detector, 14)}]"
+                val entries = detector.optJSONArray("resolutionList")
+                    ?: detector.optJSONArray("resolution_list")
+                    ?: detector.optJSONArray("resourceList")
+                    ?: detector.optJSONArray("resources")
+                    ?: detector.optJSONArray("list")
+                val first = entries?.optJSONObject(0)
+                if (first != null) detectorKeys += " res0[${keysOf(first, 14)}]"
+            }
+        }
         EngineDiagnostics.record(
             "shape",
-            "$stage@${gateway.tag} $counts cookieAny=$cookie env[${keysOf(env)}] data[${keysOf(data)}]",
+            "$stage@${gateway.tag} $counts cookieAny=$cookie env[${keysOf(env)}] data[${keysOf(data)}]$detectorKeys",
         )
     }
 
@@ -432,21 +461,31 @@ class MovieBoxEngine(context: Context) {
 
     /** Resolve playable streams for a subject; throws when nothing usable. */
     suspend fun resolveStreams(subjectId: String, season: Int = 0, episode: Int = 0): EngineResult {
-        EngineDiagnostics.record("resolve", "start subject=$subjectId se=$season ep=$episode")
+        // A series must never resolve with ep=0: callers that have a
+        // season but no chosen episode mean episode 1. Movies carry
+        // season=0 and legitimately keep ep=0.
+        val effectiveEpisode = if (season > 0 && episode == 0) 1 else episode
+        if (effectiveEpisode != episode) {
+            EngineDiagnostics.record("resolve", "ep coerced 0->1 for series subject=$subjectId")
+        }
+        EngineDiagnostics.record(
+            "resolve",
+            "start subject=$subjectId se=$season ep=$effectiveEpisode",
+        )
         val params = mutableMapOf("subjectId" to subjectId)
         if (season > 0) params["se"] = season.toString()
-        if (episode > 0) params["ep"] = episode.toString()
+        if (effectiveEpisode > 0) params["ep"] = effectiveEpisode.toString()
         var lastFailure: Exception? = null
-        // Gateway order mirrors the API server's mobile client: the
-        // apig gateway first (its play-info is tried before the
-        // api6-based client's), then api6 with the full chain again.
-        // Resolution order inside a gateway stays play-info v2 -> v1
-        // -> resources.
+        val attemptedGateways = mutableListOf<String>()
+        // Play-info gateway order mirrors the API server's
+        // _mobile_play_info: the apig gateway first, then the api6
+        // client. Inside a gateway the order stays v2 -> v1.
         for (gateway in gateways) {
             if (!ensureSession(gateway)) {
                 EngineDiagnostics.record("resolve", "no session via ${gateway.tag}")
                 continue
             }
+            if (gateway.tag !in attemptedGateways) attemptedGateways += gateway.tag
             for (path in listOf(
                 "/wefeed-mobile-bff/subject-api/play-info/v2",
                 "/wefeed-mobile-bff/subject-api/play-info",
@@ -473,8 +512,19 @@ class MovieBoxEngine(context: Context) {
                     Log.w(TAG, "MovieBox resolver failed at $path: ${error.message}")
                 }
             }
+        }
+        // The resource chain (detail detectors + resource/v2) runs on
+        // the server client's host pool — api6 FIRST; the apig gateway
+        // is only the fallback here, the reverse of play-info's order.
+        val resourceOrder = gateways.sortedBy { if (it.tag == "api6") 0 else 1 }
+        for (gateway in resourceOrder) {
+            if (!ensureSession(gateway)) {
+                EngineDiagnostics.record("resolve", "no session via ${gateway.tag}")
+                continue
+            }
+            if (gateway.tag !in attemptedGateways) attemptedGateways += gateway.tag
             try {
-                val fromResources = resolveFromResources(gateway, subjectId, season, episode)
+                val fromResources = resolveFromResources(gateway, subjectId, season, effectiveEpisode)
                 if (fromResources.streams.isNotEmpty()) {
                     EngineDiagnostics.record("resolve", "ok via resource@${gateway.tag}")
                     return fromResources
@@ -489,7 +539,8 @@ class MovieBoxEngine(context: Context) {
         }
         EngineDiagnostics.record(
             "resolve",
-            "fail: no streams" + (lastFailure?.let { " (last: ${it.message})" } ?: ""),
+            "fail: no streams gateways=${attemptedGateways.joinToString(",")}" +
+                (lastFailure?.let { " (last: ${it.message})" } ?: ""),
         )
         throw EngineException(
             lastFailure?.let { "MovieBox stream resolution failed: ${it.message}" }
@@ -533,13 +584,28 @@ class MovieBoxEngine(context: Context) {
                 params = mapOf("subjectId" to subjectId),
             )
             val data = env.optJSONObject("data") ?: env
-            val detectors = firstArray(data, "resourceDetectors", "resource_detectors")
+            // The server client reads the detectors from the extracted
+            // data object; keep the envelope itself as a second source
+            // in case a mirror nests them one level up.
+            var detectors = firstArray(data, "resourceDetectors", "resource_detectors")
+            if (detectors == null && data !== env) {
+                detectors = firstArray(env, "resourceDetectors", "resource_detectors")
+            }
             var detectorStreams = 0
             if (detectors != null) {
                 for (i in 0 until detectors.length()) {
                     val detector = detectors.optJSONObject(i) ?: continue
-                    val entries = firstArray(detector, "resolutionList", "resolution_list")
-                    val items: List<JSONObject> = if (entries != null) {
+                    val entries = firstArray(
+                        detector,
+                        "resolutionList", "resolution_list",
+                        "resourceList", "resources", "list",
+                    )
+                    // Server parity: an EMPTY resolution list also
+                    // falls back to the detector itself as the entry —
+                    // the old code only fell back when the field was
+                    // absent, so a present-but-empty list silently
+                    // parsed as zero streams.
+                    val items: List<JSONObject> = if (entries != null && entries.length() > 0) {
                         (0 until entries.length()).mapNotNull { entries.optJSONObject(it) }
                     } else {
                         listOf(detector)

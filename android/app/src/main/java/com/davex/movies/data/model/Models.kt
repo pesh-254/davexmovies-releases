@@ -23,6 +23,7 @@ data class TitleItem(
     val year: String?,
     val subjectType: Int?,
     val rating: String?,
+    val durationLabel: String? = null,
     val genres: List<String> = emptyList(),
 ) {
     val isSeries: Boolean get() = subjectType == SubjectTypes.SERIES
@@ -103,8 +104,27 @@ fun SubjectDto.toTitleItem(): TitleItem? {
         year = year?.takeIf { it.isNotBlank() },
         subjectType = subjectType,
         rating = imdbRating?.takeIf { it.isNotBlank() },
+        durationLabel = durationLabel?.takeIf { it.isNotBlank() }
+            ?: duration?.let(::formatDurationLabel),
         genres = genre,
     )
+}
+
+/**
+ * Card-ready duration text: the API's own duration_label wins (handled
+ * by the caller); here a bare seconds count becomes "6:12" and an
+ * already-human label ("12 min", "1:24:03") passes through. Zero or
+ * digit-less values yield null — the card just omits the detail.
+ */
+fun formatDurationLabel(raw: String): String? {
+    val value = raw.trim()
+    if (value.isBlank()) return null
+    val seconds = value.toLongOrNull()
+    if (seconds != null) {
+        if (seconds <= 0) return null
+        return "%d:%02d".format(seconds / 60, seconds % 60)
+    }
+    return value.takeIf { it.any { ch -> ch.isDigit() } }
 }
 
 fun SuggestionDto.toTitleItem(): TitleItem? {

@@ -26,6 +26,8 @@ data class SubjectDto(
     @SerialName("imdb_rating") val imdbRating: String? = null,
     @Serializable(with = TolerantStringSerializer::class)
     val duration: String? = null,
+    @Serializable(with = TolerantStringSerializer::class)
+    @SerialName("duration_label") val durationLabel: String? = null,
     val description: String? = null,
     @SerialName("release_date") val releaseDate: String? = null,
     @SerialName("content_rating") val contentRating: String? = null,

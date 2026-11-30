@@ -1,6 +1,7 @@
 package com.davex.movies.data.remote
 
 import com.davex.movies.data.model.TitleItem
+import com.davex.movies.data.model.formatDurationLabel
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -74,6 +75,8 @@ fun JsonObject.toTitleItem(): TitleItem? {
         year = str("year") ?: str("release_date", "releaseDate")?.take(4),
         subjectType = intOrNull("subject_type", "subjectType", "type"),
         rating = str("imdb_rating", "imdbRating", "rating"),
+        durationLabel = str("duration_label", "durationLabel")?.takeIf { it.isNotBlank() }
+            ?: str("duration")?.let(::formatDurationLabel),
         genres = strList("genre", "genres"),
     )
 }
