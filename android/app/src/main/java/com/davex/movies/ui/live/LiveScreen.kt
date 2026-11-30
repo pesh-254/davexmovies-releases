@@ -8,7 +8,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
@@ -111,7 +111,7 @@ fun LiveScreen(
                                 verticalArrangement = Arrangement.spacedBy(16.dp),
                                 modifier = Modifier.fillMaxSize(),
                             ) {
-                                items(channels, key = { it.url }) { channel ->
+                                itemsIndexed(channels, key = { index, channel -> index to channel.url }) { _, channel ->
                                     WideCard(
                                         title = channel.name,
                                         imageUrl = channel.logo,
@@ -156,7 +156,7 @@ private fun LiveGrid(items: List<LiveItem>, onClick: (LiveItem) -> Unit) {
         verticalArrangement = Arrangement.spacedBy(16.dp),
         modifier = Modifier.fillMaxSize(),
     ) {
-        items(items, key = { it.id }) { item ->
+        itemsIndexed(items, key = { index, item -> index to item.id }) { _, item ->
             WideCard(
                 title = item.title,
                 imageUrl = item.imageUrl,

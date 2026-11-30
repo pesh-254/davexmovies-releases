@@ -1,5 +1,6 @@
 package com.davex.movies.ui.music
 
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.davex.movies.data.AppGraph
@@ -35,7 +36,12 @@ class MusicViewModel : ViewModel() {
     fun loadHome() {
         _state.value = _state.value.copy(loading = true, error = null)
         viewModelScope.launch {
-            val shelves = runCatching { AppGraph.music.nativeShelves() }.getOrDefault(emptyList())
+            val result = runCatching { AppGraph.music.nativeShelves() }
+            val shelves = result.getOrDefault(emptyList())
+            result.exceptionOrNull()?.let { Log.e(TAG, "MovieBox Music category request failed", it) }
+            if (result.isSuccess && shelves.isEmpty()) {
+                Log.w(TAG, "MovieBox Music category response contained no mappable shelves")
+            }
             _state.value = _state.value.copy(
                 loading = false,
                 error = if (shelves.isEmpty()) "Couldn't load MovieBox Music." else null,
@@ -70,5 +76,9 @@ class MusicViewModel : ViewModel() {
             val results = runCatching { AppGraph.music.nativeSearch(query) }.getOrDefault(emptyList())
             _state.value = _state.value.copy(results = results, resultsLoading = false)
         }
+    }
+
+    private companion object {
+        const val TAG = "MusicViewModel"
     }
 }

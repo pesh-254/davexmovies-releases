@@ -1,7 +1,9 @@
 package com.davex.movies.data.engine
 
 import android.content.Context
+import android.util.Log
 import com.davex.movies.BuildConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -146,7 +148,7 @@ class MovieBoxEngine(context: Context) {
         payload: JSONObject? = null,
         auth: Boolean = true,
     ): JSONObject = withContext(Dispatchers.IO) {
-        val query = (params + ("host" to "apig.inmoviebox.com")).toSortedMap()
+        val query = (params + ("host" to API_HOST)).toSortedMap()
         val url = "$BASE_URL$path".toHttpUrl().newBuilder().apply {
             query.forEach { (name, value) -> addQueryParameter(name, value) }
         }.build().toString()
@@ -174,7 +176,11 @@ class MovieBoxEngine(context: Context) {
             }
             val text = resp.body?.string() ?: ""
             if (!resp.isSuccessful) {
-                throw EngineException("gateway HTTP ${resp.code} for $path")
+                val detail = runCatching { JSONObject(text).optString("msg") }
+                    .getOrNull()?.takeIf { it.isNotBlank() }?.take(160)
+                throw EngineException(
+                    "gateway HTTP ${resp.code} for $path" + (detail?.let { ": $it" } ?: "")
+                )
             }
             val json = try {
                 JSONObject(text)
@@ -189,7 +195,7 @@ class MovieBoxEngine(context: Context) {
         }
     }
 
-    class EngineException(message: String) : Exception(message)
+    class EngineException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
     // ── Session ─────────────────────────────────────────────────────────
 
@@ -200,16 +206,27 @@ class MovieBoxEngine(context: Context) {
             val env = call(
                 "POST",
                 "/wefeed-mobile-bff/user-api/visitor-login",
-                payload = JSONObject(),
+                payload = JSONObject()
+                    .put("device_id", deviceId)
+                    .put("deviceId", deviceId),
                 auth = false,
             )
-            val data = env.optJSONObject("data") ?: return false
+            val data = env.optJSONObject("data") ?: run {
+                Log.w(TAG, "MovieBox visitor login response contained no data object")
+                return false
+            }
             val fresh = data.optString("token")
-            if (fresh.isEmpty()) return false
+            if (fresh.isEmpty()) {
+                Log.w(TAG, "MovieBox visitor login response contained no token")
+                return false
+            }
             token = fresh
             tokenExp = System.currentTimeMillis() + 50 * 60 * 1000
             true
-        } catch (_: Exception) {
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Log.w(TAG, "MovieBox visitor login failed: ${error.message}")
             false
         }
     }
@@ -253,10 +270,13 @@ class MovieBoxEngine(context: Context) {
 
     /** Resolve playable streams for a subject; throws when nothing usable. */
     suspend fun resolveStreams(subjectId: String, season: Int = 0, episode: Int = 0): EngineResult {
-        ensureSession()
+        if (!ensureSession()) {
+            throw EngineException("MovieBox guest login failed; see app log for gateway status")
+        }
         val params = mutableMapOf("subjectId" to subjectId)
         if (season > 0) params["se"] = season.toString()
         if (episode > 0) params["ep"] = episode.toString()
+        var lastFailure: Exception? = null
         for (path in listOf(
             "/wefeed-mobile-bff/subject-api/play-info/v2",
             "/wefeed-mobile-bff/subject-api/play-info",
@@ -265,13 +285,27 @@ class MovieBoxEngine(context: Context) {
                 val env = call("GET", path, params = params)
                 val result = parsePlayInfo(env.optJSONObject("data") ?: env)
                 if (result.streams.isNotEmpty()) return result
-            } catch (_: Exception) {
-                // Try the next play-info variant, then resources.
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                lastFailure = error
+                Log.w(TAG, "MovieBox resolver failed at $path: ${error.message}")
             }
         }
-        val fromResources = resolveFromResources(subjectId, season, episode)
-        if (fromResources.streams.isNotEmpty()) return fromResources
-        throw EngineException("no streams resolved for $subjectId")
+        try {
+            val fromResources = resolveFromResources(subjectId, season, episode)
+            if (fromResources.streams.isNotEmpty()) return fromResources
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            lastFailure = error
+            Log.w(TAG, "MovieBox resource resolver failed: ${error.message}")
+        }
+        throw EngineException(
+            lastFailure?.let { "MovieBox stream resolution failed: ${it.message}" }
+                ?: "MovieBox returned no playable streams for $subjectId",
+            lastFailure,
+        )
     }
 
     private suspend fun resolveFromResources(subjectId: String, season: Int, episode: Int): EngineResult {
@@ -422,8 +456,10 @@ class MovieBoxEngine(context: Context) {
     }
 
     companion object {
-        private const val BASE_URL = "https://apig.inmoviebox.com"
+        private const val BASE_URL = "https://api6.aoneroom.com"
+        private const val API_HOST = "api6.aoneroom.com"
         private const val APP_ID = "4U01pxRu278GqCZKY9"
+        private const val TAG = "MovieBoxEngine"
         private val JSON_MEDIA = "application/json;charset=UTF-8".toMediaType()
     }
 }

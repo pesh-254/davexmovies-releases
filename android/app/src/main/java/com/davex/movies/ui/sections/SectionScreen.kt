@@ -9,8 +9,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
@@ -128,7 +128,7 @@ private fun SectionContent(
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                         modifier = Modifier.fillMaxSize(),
                     ) {
-                        items(results, key = { it.id }) { item ->
+                        itemsIndexed(results, key = { index, item -> index to item.id }) { _, item ->
                             PosterCard(item = item, onClick = { onItemClick(it, family) })
                         }
                     }
@@ -138,7 +138,7 @@ private fun SectionContent(
                         contentPadding = PaddingValues(vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(26.dp),
                     ) {
-                        items(current.sections, key = { it.title }) { section ->
+                        itemsIndexed(current.sections, key = { index, section -> index to section.title }) { _, section ->
                             SectionRail(
                                 section = section,
                                 onItemClick = { onItemClick(it, family) },

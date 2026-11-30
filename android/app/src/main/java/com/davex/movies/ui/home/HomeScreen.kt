@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -154,7 +155,7 @@ fun HomeScreen(
                     }
                 }
 
-                items(current.sections, key = { it.title }) { section ->
+                itemsIndexed(current.sections, key = { index, section -> index to section.title }) { _, section ->
                     SectionRail(section = section, onItemClick = onItemClick)
                 }
             }
