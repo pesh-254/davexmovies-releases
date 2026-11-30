@@ -36,21 +36,21 @@ class MusicViewModel : ViewModel() {
     fun loadHome() {
         _state.value = _state.value.copy(loading = true, error = null)
         viewModelScope.launch {
-            val result = runCatching { AppGraph.music.nativeShelves() }
+            val result = runCatching { AppGraph.music.ytmShelves() }
             val shelves = result.getOrDefault(emptyList())
-            result.exceptionOrNull()?.let { Log.e(TAG, "MovieBox Music category request failed", it) }
+            result.exceptionOrNull()?.let { Log.e(TAG, "YTM home request failed", it) }
             if (result.isSuccess && shelves.isEmpty()) {
-                Log.w(TAG, "MovieBox Music category response contained no mappable shelves")
+                Log.w(TAG, "YTM home response contained no mappable shelves")
             }
             _state.value = _state.value.copy(
                 loading = false,
-                error = if (shelves.isEmpty()) "Couldn't load MovieBox Music." else null,
+                error = if (shelves.isEmpty()) "Couldn't load music." else null,
                 shelves = shelves,
             )
         }
     }
 
-    /** Category chip: null query returns to the MovieBox Music category feed. */
+    /** Category chip: null query returns to the YTM home shelves. */
     fun selectCategory(label: String, query: String?) {
         searchJob?.cancel()
         if (query == null) {
@@ -59,7 +59,7 @@ class MusicViewModel : ViewModel() {
         }
         _state.value = _state.value.copy(resultTitle = label, resultsLoading = true)
         searchJob = viewModelScope.launch {
-            val results = runCatching { AppGraph.music.nativeSearch(query) }.getOrDefault(emptyList())
+            val results = runCatching { AppGraph.music.ytmSearch(query) }.getOrDefault(emptyList())
             _state.value = _state.value.copy(results = results, resultsLoading = false)
         }
     }
@@ -73,7 +73,7 @@ class MusicViewModel : ViewModel() {
         _state.value = _state.value.copy(resultTitle = "Results for \"$query\"", resultsLoading = true)
         searchJob = viewModelScope.launch {
             delay(400)
-            val results = runCatching { AppGraph.music.nativeSearch(query) }.getOrDefault(emptyList())
+            val results = runCatching { AppGraph.music.ytmSearch(query) }.getOrDefault(emptyList())
             _state.value = _state.value.copy(results = results, resultsLoading = false)
         }
     }

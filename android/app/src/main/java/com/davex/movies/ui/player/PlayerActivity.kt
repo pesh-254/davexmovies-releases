@@ -55,6 +55,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -70,8 +71,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -92,6 +96,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.davex.movies.data.AppGraph
+import com.davex.movies.data.engine.EngineDiagnostics
 import com.davex.movies.data.engine.EnginePlayback
 import com.davex.movies.data.engine.MovieBoxEngine
 import com.davex.movies.data.local.ContinueWatchingEntry
@@ -287,8 +292,16 @@ private fun PlayerScreen(
     onOpenSubject: (TitleItem) -> Unit,
 ) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val repository = remember { NetworkGraph.repository }
     val engine = remember { MovieBoxEngine(context) }
+    // Adults items resolve through Davex's API (/adults/stream), never
+    // the on-device engine: Obito items carry "obito:" subject ids, and
+    // anything launched from the Adults section arrives with
+    // kind == "adults". Numeric MovieBox adult subjects (no prefix)
+    // still resolve on-device like any other MovieBox title.
+    val isObitoItem = subjectId?.startsWith("obito:") == true
+    val isAdultsItem = isObitoItem || kind == "adults"
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val player = remember {
         ExoPlayer.Builder(context)
@@ -411,6 +424,10 @@ private fun PlayerScreen(
 
             override fun onPlayerError(playerError: androidx.media3.common.PlaybackException) {
                 loading = false
+                EngineDiagnostics.record(
+                    "player",
+                    "playback error: ${playerError.errorCodeName}: ${playerError.message}",
+                )
                 error = playerError.message ?: "Playback failed"
             }
         }
@@ -447,18 +464,25 @@ private fun PlayerScreen(
     LaunchedEffect(subjectId) {
         if (subjectId == null) return@LaunchedEffect
         recommendationsLoading = true
-        titleDetails = suspendRunCatching { repository.details(subjectId) }.getOrNull()
-        recommendations = titleDetails?.let { details ->
-            suspendRunCatching { repository.related(details) }
-                .getOrDefault(emptyList())
-                .filter { it.id != subjectId }
-                .take(24)
-        }.orEmpty()
+        titleDetails = suspendRunCatching {
+            if (isAdultsItem) repository.familyDetails("adults", subjectId)
+            else repository.details(subjectId)
+        }.getOrNull()
+        recommendations = if (isAdultsItem) {
+            emptyList()
+        } else {
+            titleDetails?.let { details ->
+                suspendRunCatching { repository.related(details) }
+                    .getOrDefault(emptyList())
+                    .filter { it.id != subjectId }
+                    .take(24)
+            }.orEmpty()
+        }
         recommendationsLoading = false
     }
 
     LaunchedEffect(subjectId, kind) {
-        if (subjectId == null || kind == "live") {
+        if (subjectId == null || kind == "live" || isAdultsItem) {
             seasonsLoaded = true
             return@LaunchedEffect
         }
@@ -494,7 +518,9 @@ private fun PlayerScreen(
                 // directly from MovieBox (its own connection is served,
                 // the server's is walled). There is no API fallback —
                 // a failed resolution shows an error with Retry.
-                if (kind != "live" && !engineTried) {
+                // Obito (Adults) items are the exception: they resolve
+                // through Davex's API below and never touch the engine.
+                if (kind != "live" && !isObitoItem && !engineTried) {
                     engineTried = true
                     val result = engine.resolveStreams(subjectId, selectedSeasonNumber, selectedEpisodeNumber)
                     currentCoroutineContext().ensureActive()
@@ -539,6 +565,19 @@ private fun PlayerScreen(
                         }
                     }
                     itemBuilder = MediaItem.Builder().setUri(Uri.parse(stream.url))
+                } else if (isObitoItem) {
+                    // Adults (Obito) playback via Davex's API: a direct
+                    // MP4 from /adults/stream — no engine, no cookie.
+                    EnginePlayback.setCookie(null)
+                    val info = repository.adultsPlayInfo(
+                        subjectId,
+                        selectedSeasonNumber.takeIf { it > 0 },
+                        selectedEpisodeNumber.takeIf { it > 0 },
+                        currentQuality,
+                    )
+                    qualities = info.availableQualities
+                    if (currentQuality == null) currentQuality = info.resolution
+                    itemBuilder = MediaItem.Builder().setUri(Uri.parse(info.url))
                 } else if (kind == "live") {
                     EnginePlayback.setCookie(null)
                     val info = repository.livePlayInfo(subjectId)
@@ -551,7 +590,7 @@ private fun PlayerScreen(
                     // resolution surfaces as an error the user can retry.
                     throw IllegalStateException("Could not load the stream. Check your connection and retry.")
                 }
-                if (captionTracks.isEmpty() && kind != "live") {
+                if (captionTracks.isEmpty() && kind != "live" && !isAdultsItem) {
                     captionTracks = suspendRunCatching {
                         repository.captions(
                             subjectId,
@@ -1096,6 +1135,24 @@ private fun PlayerScreen(
             ) {
                 Text(text = error!!, color = Color.White)
                 Button(onClick = { engineTried = false; reloadKey++ }) { Text("Retry") }
+                // The engine's last steps, small and screenshot-able:
+                // this is what support needs when a stream fails.
+                val diagTail = EngineDiagnostics.summary(6)
+                if (diagTail.isNotBlank()) {
+                    Text(
+                        text = diagTail,
+                        color = Color.Gray,
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                    TextButton(
+                        onClick = {
+                            clipboard.setText(AnnotatedString(EngineDiagnostics.summary(50)))
+                        },
+                    ) {
+                        Text("Copy diagnostics", color = Color.LightGray, fontSize = 12.sp)
+                    }
+                }
             }
         }
         }

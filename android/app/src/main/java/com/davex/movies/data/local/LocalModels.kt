@@ -18,7 +18,7 @@ data class ContinueWatchingEntry(
         get() = if (durationMs > 0) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
 }
 
-enum class DownloadKind { MOVIE, EPISODE, MUSIC_AUDIO, MUSIC_VIDEO }
+enum class DownloadKind { MOVIE, EPISODE, MUSIC_AUDIO, MUSIC_VIDEO, ADULT }
 enum class DownloadStatus { QUEUED, RUNNING, DONE, FAILED }
 
 @Serializable

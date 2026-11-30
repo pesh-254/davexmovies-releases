@@ -15,6 +15,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -23,6 +25,7 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -31,11 +34,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.davex.movies.BuildConfig
 import com.davex.movies.data.AppGraph
 import com.davex.movies.data.auth.AuthState
+import com.davex.movies.data.engine.EngineDiagnostics
 import com.davex.movies.data.update.AppUpdate
 import com.davex.movies.ui.language.LocalLanguageCode
 import com.davex.movies.ui.language.Translations
@@ -56,6 +63,9 @@ fun ProfileScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var languageMenu by remember { mutableStateOf(false) }
+    var showDiagnostics by remember { mutableStateOf(false) }
+    val diagEntries by EngineDiagnostics.entries.collectAsState()
+    remember { EngineDiagnostics.init(context) }
 
     Column(
         modifier = modifier
@@ -161,8 +171,46 @@ fun ProfileScreen(
             },
         )
         ListItem(
+            headlineContent = { Text("Playback diagnostics") },
+            supportingContent = { Text("The engine's recent steps — open this after a failed stream") },
+            modifier = Modifier.clickable { showDiagnostics = true },
+        )
+        ListItem(
             headlineContent = { Text("Guest downloads") },
             supportingContent = { Text("Downloads need a free account — same rule as the website.") },
+        )
+    }
+
+    if (showDiagnostics) {
+        val clipboard = LocalClipboardManager.current
+        AlertDialog(
+            onDismissRequest = { showDiagnostics = false },
+            title = { Text("Playback diagnostics") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    SelectionContainer {
+                        Text(
+                            text = diagEntries.joinToString("\n")
+                                .ifBlank { "No diagnostics recorded yet." },
+                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        clipboard.setText(AnnotatedString(diagEntries.joinToString("\n")))
+                    },
+                ) { Text("Copy") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { EngineDiagnostics.clear() }) { Text("Clear") }
+                    TextButton(onClick = { showDiagnostics = false }) { Text("Close") }
+                }
+            },
         )
     }
 }

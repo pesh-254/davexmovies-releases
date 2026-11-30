@@ -59,6 +59,10 @@ class MovieBoxEngine(context: Context) {
     private val prefs = context.applicationContext
         .getSharedPreferences("mb_engine", Context.MODE_PRIVATE)
 
+    init {
+        EngineDiagnostics.init(context)
+    }
+
     private val http: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(16, TimeUnit.SECONDS)
@@ -162,7 +166,16 @@ class MovieBoxEngine(context: Context) {
             "PUT" -> builder.put((body ?: "").toRequestBody(JSON_MEDIA))
             else -> builder.get()
         }
-        http.newCall(builder.build()).execute().use { resp ->
+        val response = try {
+            http.newCall(builder.build()).execute()
+        } catch (error: Exception) {
+            EngineDiagnostics.record(
+                "http",
+                "$method $path -> ${error.javaClass.simpleName}: ${error.message}",
+            )
+            throw error
+        }
+        response.use { resp ->
             // Absorb refreshed session tokens exactly like the app does.
             resp.header("x-user")?.let { raw ->
                 try {
@@ -176,6 +189,7 @@ class MovieBoxEngine(context: Context) {
             }
             val text = resp.body?.string() ?: ""
             if (!resp.isSuccessful) {
+                EngineDiagnostics.record("http", "$method $path -> HTTP ${resp.code}")
                 val detail = runCatching { JSONObject(text).optString("msg") }
                     .getOrNull()?.takeIf { it.isNotBlank() }?.take(160)
                 throw EngineException(
@@ -185,11 +199,16 @@ class MovieBoxEngine(context: Context) {
             val json = try {
                 JSONObject(text)
             } catch (_: Exception) {
+                EngineDiagnostics.record("http", "$method $path -> non-JSON response")
                 throw EngineException("gateway returned non-JSON for $path")
             }
             val code = if (json.has("code")) json.optInt("code", -1) else 0
             if (code != 0 && code != 200) {
+                EngineDiagnostics.record("http", "$method $path -> gateway code $code")
                 throw EngineException("gateway code $code for $path")
+            }
+            if (path.contains("play-info") || path.contains("resource")) {
+                EngineDiagnostics.record("http", "$method $path -> HTTP ${resp.code}")
             }
             json
         }
@@ -202,6 +221,7 @@ class MovieBoxEngine(context: Context) {
     suspend fun ensureSession(): Boolean {
         val current = token
         if (current != null && System.currentTimeMillis() < tokenExp) return true
+        EngineDiagnostics.record("session", "visitor login start")
         return try {
             val env = call(
                 "POST",
@@ -213,20 +233,27 @@ class MovieBoxEngine(context: Context) {
             )
             val data = env.optJSONObject("data") ?: run {
                 Log.w(TAG, "MovieBox visitor login response contained no data object")
+                EngineDiagnostics.record("session", "visitor login fail: no data object")
                 return false
             }
             val fresh = data.optString("token")
             if (fresh.isEmpty()) {
                 Log.w(TAG, "MovieBox visitor login response contained no token")
+                EngineDiagnostics.record("session", "visitor login fail: no token in response")
                 return false
             }
             token = fresh
             tokenExp = System.currentTimeMillis() + 50 * 60 * 1000
+            EngineDiagnostics.record("session", "visitor login ok")
             true
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
             Log.w(TAG, "MovieBox visitor login failed: ${error.message}")
+            EngineDiagnostics.record(
+                "session",
+                "visitor login fail: ${error.javaClass.simpleName}: ${error.message}",
+            )
             false
         }
     }
@@ -270,7 +297,9 @@ class MovieBoxEngine(context: Context) {
 
     /** Resolve playable streams for a subject; throws when nothing usable. */
     suspend fun resolveStreams(subjectId: String, season: Int = 0, episode: Int = 0): EngineResult {
+        EngineDiagnostics.record("resolve", "start subject=$subjectId se=$season ep=$episode")
         if (!ensureSession()) {
+            EngineDiagnostics.record("resolve", "fail: no session")
             throw EngineException("MovieBox guest login failed; see app log for gateway status")
         }
         val params = mutableMapOf("subjectId" to subjectId)
@@ -281,26 +310,45 @@ class MovieBoxEngine(context: Context) {
             "/wefeed-mobile-bff/subject-api/play-info/v2",
             "/wefeed-mobile-bff/subject-api/play-info",
         )) {
+            val label = if (path.endsWith("/v2")) "v2" else "v1"
             try {
                 val env = call("GET", path, params = params)
                 val result = parsePlayInfo(env.optJSONObject("data") ?: env)
-                if (result.streams.isNotEmpty()) return result
+                val hasCookie = result.signCookie.isNotBlank() ||
+                    result.streams.any { it.signCookie.isNotBlank() }
+                EngineDiagnostics.record(
+                    "play-info",
+                    "$label streams=${result.streams.size} cookie=${if (hasCookie) "yes" else "no"} subs=${result.subtitles.size}",
+                )
+                if (result.streams.isNotEmpty()) {
+                    EngineDiagnostics.record("resolve", "ok via play-info $label")
+                    return result
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 lastFailure = error
+                EngineDiagnostics.record("play-info", "$label fail: ${error.message}")
                 Log.w(TAG, "MovieBox resolver failed at $path: ${error.message}")
             }
         }
         try {
             val fromResources = resolveFromResources(subjectId, season, episode)
-            if (fromResources.streams.isNotEmpty()) return fromResources
+            if (fromResources.streams.isNotEmpty()) {
+                EngineDiagnostics.record("resolve", "ok via resource")
+                return fromResources
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
             lastFailure = error
+            EngineDiagnostics.record("resource", "fail: ${error.message}")
             Log.w(TAG, "MovieBox resource resolver failed: ${error.message}")
         }
+        EngineDiagnostics.record(
+            "resolve",
+            "fail: no streams" + (lastFailure?.let { " (last: ${it.message})" } ?: ""),
+        )
         throw EngineException(
             lastFailure?.let { "MovieBox stream resolution failed: ${it.message}" }
                 ?: "MovieBox returned no playable streams for $subjectId",
@@ -309,6 +357,7 @@ class MovieBoxEngine(context: Context) {
     }
 
     private suspend fun resolveFromResources(subjectId: String, season: Int, episode: Int): EngineResult {
+        EngineDiagnostics.record("resource", "attempt se=$season ep=$episode")
         val params = mutableMapOf(
             "subjectId" to subjectId,
             "page" to "1",
@@ -352,10 +401,15 @@ class MovieBoxEngine(context: Context) {
                 )
             }
         }
+        val resultCookie = streams.firstOrNull()?.signCookie?.takeIf { it.isNotEmpty() }
+            ?: data.optString("signCookie")
+        EngineDiagnostics.record(
+            "resource",
+            "streams=${streams.size} cookie=${if (resultCookie.isNotBlank()) "yes" else "no"}",
+        )
         return EngineResult(
             streams = streams,
-            signCookie = streams.firstOrNull()?.signCookie?.takeIf { it.isNotEmpty() }
-                ?: data.optString("signCookie"),
+            signCookie = resultCookie,
         )
     }
 

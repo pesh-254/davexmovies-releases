@@ -112,6 +112,7 @@ fun DetailsScreen(
                 is DetailsUiState.Error -> ErrorState(message = current.message, onRetry = viewModel::load)
                 is DetailsUiState.Success -> DetailsContent(
                     state = current,
+                    family = family,
                     snackbarHostState = snackbarHostState,
                     onItemClick = onItemClick,
                     onSignInClick = onSignInClick,
@@ -124,11 +125,18 @@ fun DetailsScreen(
 @Composable
 private fun DetailsContent(
     state: DetailsUiState.Success,
+    family: String?,
     snackbarHostState: SnackbarHostState,
     onItemClick: (TitleItem) -> Unit,
     onSignInClick: () -> Unit,
 ) {
     val details = state.details
+    // Adults items run on Davex's Obito-backed endpoints end to end.
+    // Obito items are recognised by their "obito:" subject id wherever
+    // they are launched from; anything opened from the Adults section
+    // is launched into the player as an adults item.
+    val isObitoItem = details.id.startsWith("obito:")
+    val isAdultsItem = family == "adults" || isObitoItem
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val authState by AppGraph.auth.state.collectAsState()
@@ -152,8 +160,18 @@ private fun DetailsContent(
                 title = details.title,
                 subtitle = if (season != null && episode != null) "Season $season · Episode $episode" else quality?.let { "${it}p" },
                 posterUrl = details.posterUrl,
-                kind = if (season != null) DownloadKind.EPISODE else DownloadKind.MOVIE,
-                sourceUrl = DavexRepository.fileDownloadUrl(details.id, quality, season, episode),
+                kind = when {
+                    isObitoItem -> DownloadKind.ADULT
+                    season != null -> DownloadKind.EPISODE
+                    else -> DownloadKind.MOVIE
+                },
+                sourceUrl = if (isObitoItem) {
+                    // Reference only: the manager resolves a fresh signed
+                    // URL from /adults/download when the download runs.
+                    DavexRepository.API_BASE + "adults/download/${details.id}"
+                } else {
+                    DavexRepository.fileDownloadUrl(details.id, quality, season, episode)
+                },
                 fileName = fileName,
                 subjectId = details.id,
                 season = season,
@@ -173,8 +191,12 @@ private fun DetailsContent(
         }
         scope.launch {
             val qualities = runCatching {
-                NetworkGraph.repository.playInfo(details.id, season = season, episode = episode)
-                    .availableQualities
+                if (isObitoItem) {
+                    NetworkGraph.repository.adultsQualities(details.id)
+                } else {
+                    NetworkGraph.repository.playInfo(details.id, season = season, episode = episode)
+                        .availableQualities
+                }
             }.getOrDefault(emptyList())
             if (qualities.size > 1) {
                 pendingDownload = season to episode
@@ -248,6 +270,7 @@ private fun DetailsContent(
                             posterUrl = details.posterUrl,
                             season = if (details.isSeries) firstSeason?.number else null,
                             episode = if (details.isSeries) firstSeason?.episodes?.firstOrNull()?.number else null,
+                            kind = if (isAdultsItem) "adults" else "auto",
                         )
                     )
                 },
@@ -283,6 +306,7 @@ private fun DetailsContent(
                                 posterUrl = details.posterUrl,
                                 season = season.number,
                                 episode = episode.number,
+                                kind = if (isAdultsItem) "adults" else "auto",
                             )
                         )
                     },

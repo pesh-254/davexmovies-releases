@@ -8,6 +8,7 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import com.davex.movies.data.engine.EngineDiagnostics
 import com.davex.movies.data.engine.EnginePlayback
 import com.davex.movies.data.engine.MovieBoxEngine
 import com.google.common.util.concurrent.ListenableFuture
@@ -37,8 +38,9 @@ data class MusicUiState(
 
 /**
  * UI-side handle on the PlaybackService's player (via MediaController).
- * MovieBox category entries are video subjects, so each selected item is
- * resolved on demand and queued by subject ID to preserve per-stream cookies.
+ * YouTube Music tracks are Davex API gateway URLs and are queued whole;
+ * legacy native MovieBox subjects are resolved on demand by subject ID
+ * to preserve their per-stream cookies.
  */
 object MusicController {
 
@@ -89,14 +91,43 @@ object MusicController {
         }
         override fun onRepeatModeChanged(repeatMode: Int) = syncFromPlayer()
         override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) = syncFromPlayer()
+        override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+            EngineDiagnostics.record(
+                "music",
+                "playback error: ${error.errorCodeName}: ${error.message}",
+            )
+            syncFromPlayer()
+        }
     }
 
     fun playQueue(tracks: List<MusicTrack>, startIndex: Int, video: Boolean = false) {
         if (controller == null || tracks.isEmpty()) return
-        if (tracks.any { it.source != MusicSource.NATIVE }) return
         val index = startIndex.coerceIn(0, tracks.lastIndex)
-        activeQueueIndex = index
         val track = tracks[index]
+        if (track.source != MusicSource.NATIVE) {
+            // YouTube Music queue: every item is a Davex API gateway
+            // URL, so the whole queue goes to the session player at
+            // once and ExoPlayer advances on its own (autoplay-next),
+            // like the website's player.
+            activeQueueIndex = index
+            _state.value = _state.value.copy(
+                queue = tracks,
+                upNext = tracks.drop(index + 1).take(12),
+                videoMode = video,
+            )
+            EnginePlayback.setCookie(null)
+            val player = controller ?: return
+            val items = tracks.map { item ->
+                item.toMediaItem(video, MusicRepository.streamUrl(item.id, video))
+            }
+            player.setMediaItems(items, index, 0L)
+            player.prepare()
+            player.play()
+            syncFromPlayer()
+            return
+        }
+        if (tracks.any { it.source != MusicSource.NATIVE }) return
+        activeQueueIndex = index
         _state.value = _state.value.copy(
             queue = tracks,
             upNext = tracks.drop(index + 1).take(12),
@@ -115,7 +146,15 @@ object MusicController {
 
     private fun loadQueueIndex(index: Int) {
         val current = _state.value
-        if (index in current.queue.indices) playQueue(current.queue, index, current.videoMode)
+        if (index !in current.queue.indices) return
+        if (current.queue[index].source == MusicSource.YTM) {
+            // The session player already holds the whole YTM queue.
+            activeQueueIndex = index
+            controller?.seekTo(index, 0L)
+            syncFromPlayer()
+        } else {
+            playQueue(current.queue, index, current.videoMode)
+        }
     }
 
     /** Engine resolution for a native subject: (stream URL, signCookie). */
@@ -126,8 +165,16 @@ object MusicController {
                 val result = MovieBoxEngine(context).resolveStreams(subjectId)
                 val stream = result.streams.maxByOrNull { it.resolution }
                     ?: result.streams.firstOrNull()
-                    ?: return@runCatching null
+                if (stream == null) {
+                    EngineDiagnostics.record("music", "native resolve returned no streams")
+                    return@runCatching null
+                }
                 stream.url to stream.signCookie.ifBlank { result.signCookie }.ifBlank { null }
+            }.onFailure {
+                EngineDiagnostics.record(
+                    "music",
+                    "native resolve fail: ${it.javaClass.simpleName}: ${it.message}",
+                )
             }.getOrNull()
         }
     }
@@ -208,6 +255,22 @@ object MusicController {
     /** Re-load the current track as a video item (music video playback). */
     fun switchToVideo() {
         val current = _state.value.current ?: return
+        if (current.source == MusicSource.YTM) {
+            val player = controller ?: return
+            val position = player.currentPosition
+            EnginePlayback.setCookie(null)
+            player.setMediaItem(
+                current.toMediaItem(
+                    video = true,
+                    overrideUrl = MusicRepository.streamUrl(current.id, video = true),
+                ),
+                position,
+            )
+            player.prepare()
+            player.play()
+            _state.value = _state.value.copy(videoMode = true)
+            return
+        }
         if (current.source != MusicSource.NATIVE) return
         val position = controller?.currentPosition ?: 0
         scope.launch {

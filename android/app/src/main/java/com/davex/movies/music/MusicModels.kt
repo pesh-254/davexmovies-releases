@@ -17,7 +17,7 @@ data class MusicTrack(
         }
 }
 
-/** Quick-search chips that submit MovieBox subject-search terms. */
+/** Quick-search chips that submit YouTube Music search terms. */
 data class MusicCategory(val label: String, val query: String?)
 
 val MUSIC_CATEGORIES: List<MusicCategory> = listOf(

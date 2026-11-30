@@ -123,6 +123,27 @@ interface ApiService {
         @Path("id") subjectId: String,
     ): SeasonsResponse
 
+    // ── Adults (Obito-backed) ─────────────────────────────────────────
+    // Adults items play and download through these endpoints only —
+    // never through the on-device MovieBox engine. Obito items carry
+    // "obito:"-prefixed subject ids; the endpoints return the standard
+    // play envelope ({ url, playback_url, available_qualities, ... })
+    // for stream and a { by_quality: { "360": { url } } } map for
+    // downloads.
+    @GET("adults/stream/{id}")
+    suspend fun adultsStream(
+        @Path("id") subjectId: String,
+        @Query("season") season: Int? = null,
+        @Query("episode") episode: Int? = null,
+        @Query("resolution") resolution: Int? = null,
+    ): PlayResponseDto
+
+    @GET("adults/download/{id}")
+    suspend fun adultsDownload(
+        @Path("id") subjectId: String,
+        @Query("resolution") resolution: Int? = null,
+    ): JsonObject
+
     // ── Music ─────────────────────────────────────────────────────────
     /** Native (Davex) music catalogue — leads the Music page, like the site. */
     @GET("music/home")

@@ -59,11 +59,11 @@ import com.davex.movies.ui.components.ErrorState
 import com.davex.movies.ui.components.LoadingState
 
 /**
- * Music home backed by the MovieBox Music category and subject search.
- * The category supplies MovieBox subject/video cards; playback is resolved
- * on-device through MovieBoxEngine rather than the retired app API base.
- * Playback runs through MusicController (MediaSessionService), so the
- * now-playing bar + notification survive leaving this screen.
+ * Music home backed by Davex's API: YouTube Music shelves from
+ * /music/ytm-home (Obito aggregation), search through the site's YTM
+ * provider, and playback/downloads through the API's /music/ytm-stream
+ * gateway. Playback runs through MusicController (MediaSessionService),
+ * so the now-playing bar + notification survive leaving this screen.
  */
 @Composable
 fun MusicScreen(
@@ -147,9 +147,9 @@ fun MusicScreen(
                 verticalArrangement = Arrangement.spacedBy(24.dp),
             ) {
                 state.shelves.forEach { shelf ->
-                    item(key = "moviebox-${shelf.title}") {
+                    item(key = "ytm-${shelf.title}") {
                         Column {
-                            ShelfTitle(title = shelf.title, movieBoxBadge = true)
+                            ShelfTitle(title = shelf.title, movieBoxBadge = false)
                             Spacer(Modifier.height(8.dp))
                             shelf.tracks.take(12).forEach { track ->
                                 TrackRow(

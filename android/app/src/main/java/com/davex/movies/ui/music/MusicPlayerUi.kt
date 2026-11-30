@@ -20,6 +20,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -48,6 +49,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -58,8 +60,13 @@ import androidx.media3.common.Player
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.davex.movies.data.AppGraph
+import com.davex.movies.data.auth.AuthState
+import com.davex.movies.data.local.DownloadKind
+import com.davex.movies.data.local.DownloadRecord
 import com.davex.movies.music.MusicController
+import com.davex.movies.music.MusicRepository
 import com.davex.movies.music.MusicSource
+import com.davex.movies.music.MusicTrack
 import kotlinx.coroutines.launch
 
 /**
@@ -150,6 +157,7 @@ fun NowPlayingBar(onOpenPlayer: () -> Unit) {
 fun MusicFullPlayer(onClose: () -> Unit) {
     val state by MusicController.state.collectAsState()
     val track = state.current
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var lyrics by remember { mutableStateOf<String?>(null) }
     var showLyrics by remember { mutableStateOf(false) }
@@ -181,6 +189,9 @@ fun MusicFullPlayer(onClose: () -> Unit) {
                             showLyrics = true
                         }
                     }) { Text("Lyrics") }
+                    IconButton(onClick = { downloadTrack(context, track) }) {
+                        Icon(Icons.Filled.Download, contentDescription = "Download")
+                    }
                 }
                 if (track != null && !state.videoMode) {
                     TextButton(onClick = { MusicController.switchToVideo() }) { Text("Video") }
@@ -368,4 +379,37 @@ private fun formatTime(ms: Long): String {
     if (ms <= 0) return "0:00"
     val totalSeconds = ms / 1000
     return "%d:%02d".format(totalSeconds / 60, totalSeconds % 60)
+}
+
+/**
+ * Music download through Davex's API gateway (ytm-stream with dl=1),
+ * under the same sign-in rule as video downloads: guests are told to
+ * sign in instead of starting a download.
+ */
+private fun downloadTrack(context: android.content.Context, track: MusicTrack) {
+    if (AppGraph.auth.state.value !is AuthState.SignedIn) {
+        android.widget.Toast.makeText(
+            context,
+            "Sign in to download",
+            android.widget.Toast.LENGTH_SHORT,
+        ).show()
+        return
+    }
+    val fileName = track.title.replace(Regex("[^A-Za-z0-9._-]+"), "_").take(80) + ".mp3"
+    AppGraph.downloads.enqueue(
+        DownloadRecord(
+            id = "music-${track.id}",
+            title = track.title,
+            subtitle = track.artist,
+            posterUrl = track.thumbnail,
+            kind = DownloadKind.MUSIC_AUDIO,
+            sourceUrl = MusicRepository.downloadUrl(track.id),
+            fileName = fileName,
+        )
+    )
+    android.widget.Toast.makeText(
+        context,
+        "Download started — see the Downloads tab",
+        android.widget.Toast.LENGTH_SHORT,
+    ).show()
 }

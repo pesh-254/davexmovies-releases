@@ -6,8 +6,10 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import com.davex.movies.data.engine.EngineDiagnostics
 import com.davex.movies.data.engine.MovieBoxEngine
 import com.davex.movies.data.local.DownloadKind
+import com.davex.movies.data.remote.NetworkGraph
 import com.davex.movies.data.local.DownloadRecord
 import com.davex.movies.data.local.DownloadStatus
 import com.davex.movies.data.local.SettingsStore
@@ -39,18 +41,41 @@ class DavexDownloadManager(
             settings.upsertDownload(record.copy(status = DownloadStatus.RUNNING, createdAt = System.currentTimeMillis()))
             runCatching { download(record) }
                 .onFailure {
+                    EngineDiagnostics.record(
+                        "download",
+                        "failed: ${it.javaClass.simpleName}: ${it.message}",
+                    )
                     settings.upsertDownload(record.copy(status = DownloadStatus.FAILED))
                 }
         }
     }
 
     private suspend fun download(record: DownloadRecord) {
+        var url = record.sourceUrl
+        var cookie: String? = null
+        // Adults (Obito) downloads resolve through Davex's API
+        // (/adults/download) — the on-device engine cannot resolve
+        // Obito items. The URL is fetched fresh because it is signed.
+        val isAdultsDownload = record.kind == DownloadKind.ADULT ||
+            record.subjectId?.startsWith("obito:") == true
+        if (isAdultsDownload) {
+            val subjectId = record.subjectId
+            if (subjectId.isNullOrBlank()) error("Missing subject for Adults download")
+            url = runCatching {
+                NetworkGraph.repository.adultsDownloadUrl(subjectId, record.quality)
+            }.getOrNull() ?: run {
+                EngineDiagnostics.record(
+                    "download-resolve",
+                    "adults download resolve returned no URL",
+                )
+                error("Could not resolve a download stream")
+            }
+        }
         // Movie/episode downloads resolve through the on-device engine
         // only (the phone's connection is served by MovieBox, the
         // server's is walled); a failed resolution fails the download.
-        var url = record.sourceUrl
-        var cookie: String? = null
-        if ((record.kind == DownloadKind.MOVIE || record.kind == DownloadKind.EPISODE) &&
+        if (!isAdultsDownload &&
+            (record.kind == DownloadKind.MOVIE || record.kind == DownloadKind.EPISODE) &&
             !record.subjectId.isNullOrBlank()
         ) {
             val result = runCatching {
@@ -91,9 +116,14 @@ class DavexDownloadManager(
         }
         // Engine-only for movies/episodes: if the engine produced no
         // stream, fail instead of falling back to the (walled) API URL.
-        if ((record.kind == DownloadKind.MOVIE || record.kind == DownloadKind.EPISODE) &&
+        if (!isAdultsDownload &&
+            (record.kind == DownloadKind.MOVIE || record.kind == DownloadKind.EPISODE) &&
             !record.subjectId.isNullOrBlank() && url == record.sourceUrl
         ) {
+            EngineDiagnostics.record(
+                "download-resolve",
+                "engine returned no streams for subject ${record.subjectId}",
+            )
             error("Could not resolve a download stream on-device")
         }
         val requestBuilder = Request.Builder().url(url)

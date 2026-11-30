@@ -19,7 +19,10 @@ import com.davex.movies.data.remote.str
 import com.davex.movies.data.remote.toTitleItem
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
 
 /**
  * Single source of catalogue data for the UI. All calls are suspending;
@@ -204,6 +207,64 @@ class DavexRepository(
         runCatching {
             api.familySeasons(family, subjectId).seasons.map { it.toSeason() }.sortedBy { it.number }
         }.getOrElse { seasons(subjectId) }
+
+    // ── Adults (Obito-backed endpoints) ───────────────────────────────
+
+    /**
+     * Playback for Adults items (GET /adults/stream/{id}). Adults items
+     * resolve through Davex's API only — the on-device MovieBox engine
+     * cannot resolve Obito items and must never be tried for them.
+     */
+    suspend fun adultsPlayInfo(
+        subjectId: String,
+        season: Int? = null,
+        episode: Int? = null,
+        resolution: Int? = null,
+    ): PlayInfo {
+        val response = api.adultsStream(subjectId, season, episode, resolution)
+        val url = response.url?.takeIf { it.isNotBlank() }
+            ?: response.playbackUrl?.takeIf { it.isNotBlank() }
+            ?: error("No playable stream returned")
+        return PlayInfo(
+            url = url,
+            title = response.title,
+            availableQualities = response.availableQualities.filter { it > 0 }.distinct().sorted(),
+            downloadUrl = response.downloadUrl,
+            resolution = response.resolution,
+        )
+    }
+
+    /** Downloadable qualities for an Adults item (GET /adults/download/{id}). */
+    suspend fun adultsQualities(subjectId: String): List<Int> {
+        val root = runCatching { api.adultsDownload(subjectId) }.getOrNull() ?: return emptyList()
+        val qualities = root["available_qualities"] as? JsonArray ?: return emptyList()
+        return qualities.mapNotNull { (it as? JsonPrimitive)?.intOrNull }
+            .filter { it > 0 }.distinct().sorted()
+    }
+
+    /**
+     * Direct file URL for an Adults download at [quality] (the closest
+     * available at or below it, else the best available). Resolved fresh
+     * at download time because the URLs are signed and expire.
+     */
+    suspend fun adultsDownloadUrl(subjectId: String, quality: Int?): String? {
+        val root = api.adultsDownload(subjectId, quality)
+        val byQuality = root["by_quality"] as? JsonObject
+        if (byQuality != null) {
+            val urls = byQuality.entries.mapNotNull { (key, value) ->
+                val entry = value as? JsonObject ?: return@mapNotNull null
+                val url = entry.str("url", "download_url", "downloadUrl") ?: return@mapNotNull null
+                (key.toIntOrNull() ?: 0) to url
+            }
+            if (urls.isNotEmpty()) {
+                val wanted = quality ?: 0
+                return urls.firstOrNull { it.first == wanted }?.second
+                    ?: urls.filter { it.first <= wanted }.maxByOrNull { it.first }?.second
+                    ?: urls.maxByOrNull { it.first }?.second
+            }
+        }
+        return root.str("url", "download_url", "downloadUrl")
+    }
 
     // ── Live / Sports / WWE ───────────────────────────────────────────
 
