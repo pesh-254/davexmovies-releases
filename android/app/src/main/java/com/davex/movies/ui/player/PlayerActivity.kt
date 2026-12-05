@@ -96,6 +96,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.davex.movies.data.AppGraph
+import com.davex.movies.data.engine.BingrApi
 import com.davex.movies.data.engine.EngineDiagnostics
 import com.davex.movies.data.engine.EnginePlayback
 import com.davex.movies.data.engine.MovieBoxEngine
@@ -115,10 +116,11 @@ import kotlinx.coroutines.launch
 
 /**
  * Full-screen video player (Media3/ExoPlayer):
- *  - subject mode: resolves the stream on-device via MovieBoxEngine
- *    (no API fallback), quality switch from the engine's streams,
- *    engine subtitles, resume position + Continue Watching
- *    bookkeeping. Live mode still resolves via the API.
+ *  - subject mode: resolves the stream on-device via MovieBoxEngine,
+ *    falling back to Bingr when MovieBox returns no streams,
+ *    quality switch from the resolved streams, engine subtitles,
+ *    resume position + Continue Watching bookkeeping. Live mode
+ *    still resolves via the API.
  *  - direct mode: plays a URL as-is (live channels, sports streams,
  *    downloaded files, music videos).
  * PiP is supported via the PiP button / leaving the activity.
@@ -295,6 +297,7 @@ private fun PlayerScreen(
     val clipboard = LocalClipboardManager.current
     val repository = remember { NetworkGraph.repository }
     val engine = remember { MovieBoxEngine(context) }
+    val bingr = remember { BingrApi() }
     // Adults items resolve through Davex's API (/adults/stream), never
     // the on-device engine: Obito items carry "obito:" subject ids, and
     // anything launched from the Adults section arrives with
@@ -314,6 +317,7 @@ private fun PlayerScreen(
     var qualities by remember { mutableStateOf<List<Int>>(emptyList()) }
     var currentQuality by remember { mutableStateOf<Int?>(null) }
     var engineResult by remember { mutableStateOf<MovieBoxEngine.EngineResult?>(null) }
+    var streamSource by remember { mutableStateOf<String?>(null) }
     var engineTried by remember { mutableStateOf(false) }
     var titleDetails by remember { mutableStateOf<TitleDetails?>(null) }
     var recommendations by remember { mutableStateOf<List<TitleItem>>(emptyList()) }
@@ -377,6 +381,7 @@ private fun PlayerScreen(
         currentQuality = null
         qualities = emptyList()
         engineResult = null
+        streamSource = null
         engineTried = false
         captionTracks = emptyList()
         audioTrackGroups = emptyList()
@@ -514,10 +519,12 @@ private fun PlayerScreen(
                 player.prepare()
                 player.play()
             } else if (subjectId != null) {
-                // On-device engine ONLY: the phone resolves the stream
+                // On-device engine first: the phone resolves the stream
                 // directly from MovieBox (its own connection is served,
-                // the server's is walled). There is no API fallback —
-                // a failed resolution shows an error with Retry.
+                // the server's is walled). When MovieBox fails or
+                // returns no streams, fall back to Bingr (matched by
+                // title/year) — a failed resolution on both shows an
+                // error with Retry.
                 // Obito (Adults) items are the exception: they resolve
                 // through Davex's API below and never touch the engine.
                 if (kind != "live" && !isObitoItem && !engineTried) {
@@ -535,9 +542,52 @@ private fun PlayerScreen(
                                 ?.episodes?.firstOrNull()?.number ?: 1
                         else -> selectedEpisodeNumber
                     }
-                    val result = engine.resolveStreams(subjectId, selectedSeasonNumber, effectiveEpisodeNumber)
+                    val movieBoxResult = try {
+                        engine.resolveStreams(subjectId, selectedSeasonNumber, effectiveEpisodeNumber)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        EngineDiagnostics.record("bingr", "moviebox fail: ${error.message}")
+                        null
+                    }
                     currentCoroutineContext().ensureActive()
-                    if (result.streams.isNotEmpty()) engineResult = result
+                    if (movieBoxResult != null && movieBoxResult.streams.isNotEmpty()) {
+                        engineResult = movieBoxResult
+                        streamSource = "MovieBox"
+                    } else {
+                        // Bingr fallback: same season/episode the engine
+                        // was called with, so series fallback works too.
+                        // titleDetails may not have landed yet (it loads
+                        // in a parallel LaunchedEffect), so fetch it here
+                        // when needed. Movies/series only — Adults and
+                        // live never reach this branch.
+                        val details = titleDetails
+                            ?: suspendRunCatching { repository.details(subjectId) }.getOrNull()
+                        val bingrResult = details?.let { info ->
+                            suspendRunCatching {
+                                bingr.resolveStreamsForTitle(
+                                    info.title,
+                                    info.year,
+                                    info.isSeries,
+                                    selectedSeasonNumber,
+                                    effectiveEpisodeNumber,
+                                )
+                            }.onFailure { failure ->
+                                EngineDiagnostics.record("bingr", "fallback fail: ${failure.message}")
+                            }.getOrNull()
+                        }
+                        currentCoroutineContext().ensureActive()
+                        if (bingrResult != null && bingrResult.streams.isNotEmpty()) {
+                            engineResult = bingrResult
+                            streamSource = "Bingr"
+                            EngineDiagnostics.record(
+                                "bingr",
+                                "fallback ok: ${bingrResult.streams.size} stream(s)",
+                            )
+                        } else {
+                            streamSource = null
+                        }
+                    }
                 }
                 val resolved = if (kind == "live") null else engineResult
                 val resumeAt = if (preserveCurrentPosition) {
@@ -568,6 +618,10 @@ private fun PlayerScreen(
                     EnginePlayback.setCookie(
                         stream.signCookie.ifBlank { resolved.signCookie }.ifBlank { null }
                     )
+                    // Bingr HLS wants a browser UA + Referer, no Cookie.
+                    // setCookie(null) above cleared the properties, so
+                    // this must run after it.
+                    if (streamSource == "Bingr") EnginePlayback.setBingrHeaders()
                     if (captionTracks.isEmpty() && resolved.subtitles.isNotEmpty()) {
                         captionTracks = resolved.subtitles.map { sub ->
                             CaptionTrack(
@@ -601,7 +655,7 @@ private fun PlayerScreen(
                     // Engine-only playback: the API /play path is walled
                     // and only stalls into a timeout, so a failed engine
                     // resolution surfaces as an error the user can retry.
-                    throw IllegalStateException("Could not load the stream. Check your connection and retry.")
+                    throw IllegalStateException("Could not load the stream from MovieBox or Bingr. Check your connection and retry.")
                 }
                 if (captionTracks.isEmpty() && kind != "live" && !isAdultsItem) {
                     captionTracks = suspendRunCatching {
@@ -1188,6 +1242,14 @@ private fun PlayerScreen(
                         titleDetails?.year?.takeIf { it.isNotBlank() }?.let { year ->
                             Spacer(Modifier.height(4.dp))
                             Text(year, color = Color.LightGray, fontSize = 13.sp)
+                        }
+                        streamSource?.let { source ->
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                "Playing via $source",
+                                color = Color.LightGray,
+                                fontSize = 12.sp,
+                            )
                         }
                     }
                 }
