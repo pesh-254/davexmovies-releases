@@ -16,6 +16,11 @@ import androidx.media3.exoplayer.source.MediaSource
  * cookie as engine vs API media is loaded. API/gateway URLs simply
  * ignore the header when it is absent, and [setCookie] is cleared
  * whenever non-engine media takes over.
+ *
+ * Bingr fallback streams are the exception: the HLS bridge wants a
+ * browser User-Agent + `Referer: https://bingr.one/` and no Cookie —
+ * see [setBingrHeaders], called by PlayerActivity when the winning
+ * stream came from Bingr.
  */
 object EnginePlayback {
 
@@ -28,6 +33,21 @@ object EnginePlayback {
     fun setCookie(cookie: String?) {
         httpDataSourceFactory.setDefaultRequestProperties(
             if (cookie.isNullOrBlank()) emptyMap() else mapOf("Cookie" to cookie),
+        )
+    }
+
+    /**
+     * Bingr fallback header mode: browser User-Agent + Bingr Referer,
+     * no Cookie. Replaces whatever [setCookie] set — callers must
+     * call this AFTER setCookie when the stream came from Bingr.
+     * Kept in sync with [BingrApi.USER_AGENT].
+     */
+    fun setBingrHeaders() {
+        httpDataSourceFactory.setDefaultRequestProperties(
+            mapOf(
+                "User-Agent" to BingrApi.USER_AGENT,
+                "Referer" to "https://bingr.one/",
+            ),
         )
     }
 
