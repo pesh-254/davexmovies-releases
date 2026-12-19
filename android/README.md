@@ -6,7 +6,7 @@ catalogue, same sections, same music experience, same design language —
 native Kotlin + Jetpack Compose.
 
 - **Package:** `com.davex.movies`
-- **Version:** 2.1.5 (versionCode 215)
+- **Version:** 2.1.9 (versionCode 219)
 - **minSdk 24 · target/compileSdk 34**
 - **Backends:** Davex's movie API (`https://davexobitomovieapi.devs.surf`),
   the website's own API layer for Sports/WWE (`https://freemovieboxhd.com/api/…`),

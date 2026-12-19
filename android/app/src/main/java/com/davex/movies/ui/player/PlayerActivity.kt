@@ -96,10 +96,8 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.davex.movies.data.AppGraph
-import com.davex.movies.data.engine.BingrApi
 import com.davex.movies.data.engine.EngineDiagnostics
 import com.davex.movies.data.engine.EnginePlayback
-import com.davex.movies.data.engine.MovieBoxEngine
 import com.davex.movies.data.local.ContinueWatchingEntry
 import com.davex.movies.data.model.TitleDetails
 import com.davex.movies.data.model.Season
@@ -109,16 +107,13 @@ import com.davex.movies.data.remote.NetworkGraph
 import com.davex.movies.ui.theme.DavexPrimary
 import com.davex.movies.ui.theme.DavexTheme
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 /**
  * Full-screen video player (Media3/ExoPlayer):
- *  - subject mode: resolves the stream on-device via MovieBoxEngine,
- *    falling back to Bingr when MovieBox returns no streams,
- *    quality switch from the resolved streams, engine subtitles,
+ *  - subject mode: resolves the stream through the Davex API,
+ *    preserving runtime signed URLs, quality switching and captions,
  *    resume position + Continue Watching bookkeeping. Live mode
  *    still resolves via the API.
  *  - direct mode: plays a URL as-is (live channels, sports streams,
@@ -296,13 +291,9 @@ private fun PlayerScreen(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val repository = remember { NetworkGraph.repository }
-    val engine = remember { MovieBoxEngine(context) }
-    val bingr = remember { BingrApi() }
-    // Adults items resolve through Davex's API (/adults/stream), never
-    // the on-device engine: Obito items carry "obito:" subject ids, and
-    // anything launched from the Adults section arrives with
-    // kind == "adults". Numeric MovieBox adult subjects (no prefix)
-    // still resolve on-device like any other MovieBox title.
+    // Adults items resolve through Davex's API (/adults/stream). All
+    // playback remains API-owned; provider credentials and runtime URLs
+    // never need to be handed off to another app or site.
     val isObitoItem = subjectId?.startsWith("obito:") == true
     val isAdultsItem = isObitoItem || kind == "adults"
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -316,9 +307,7 @@ private fun PlayerScreen(
     var error by remember { mutableStateOf<String?>(null) }
     var qualities by remember { mutableStateOf<List<Int>>(emptyList()) }
     var currentQuality by remember { mutableStateOf<Int?>(null) }
-    var engineResult by remember { mutableStateOf<MovieBoxEngine.EngineResult?>(null) }
     var streamSource by remember { mutableStateOf<String?>(null) }
-    var engineTried by remember { mutableStateOf(false) }
     var titleDetails by remember { mutableStateOf<TitleDetails?>(null) }
     var recommendations by remember { mutableStateOf<List<TitleItem>>(emptyList()) }
     var recommendationsLoading by remember { mutableStateOf(subjectId != null) }
@@ -380,9 +369,7 @@ private fun PlayerScreen(
         selectedEpisodeNumber = targetEpisode.number
         currentQuality = null
         qualities = emptyList()
-        engineResult = null
         streamSource = null
-        engineTried = false
         captionTracks = emptyList()
         audioTrackGroups = emptyList()
         textTrackGroups = emptyList()
@@ -519,77 +506,18 @@ private fun PlayerScreen(
                 player.prepare()
                 player.play()
             } else if (subjectId != null) {
-                // On-device engine first: the phone resolves the stream
-                // directly from MovieBox (its own connection is served,
-                // the server's is walled). When MovieBox fails or
-                // returns no streams, fall back to Bingr (matched by
-                // title/year) — a failed resolution on both shows an
-                // error with Retry.
-                // Obito (Adults) items are the exception: they resolve
-                // through Davex's API below and never touch the engine.
-                if (kind != "live" && !isObitoItem && !engineTried) {
-                    engineTried = true
-                    // A series play must never resolve with ep=0: when
-                    // a season is chosen but no episode is (empty
-                    // seasons payload, race before the picker lands),
-                    // play that season's first episode. Movies keep
-                    // season/episode 0. The engine coerces the same
-                    // way as a backstop.
-                    val effectiveEpisodeNumber = when {
-                        selectedEpisodeNumber > 0 -> selectedEpisodeNumber
-                        selectedSeasonNumber > 0 ->
-                            seasons.firstOrNull { it.number == selectedSeasonNumber }
-                                ?.episodes?.firstOrNull()?.number ?: 1
-                        else -> selectedEpisodeNumber
-                    }
-                    val movieBoxResult = try {
-                        engine.resolveStreams(subjectId, selectedSeasonNumber, effectiveEpisodeNumber)
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (error: Exception) {
-                        EngineDiagnostics.record("bingr", "moviebox fail: ${error.message}")
-                        null
-                    }
-                    currentCoroutineContext().ensureActive()
-                    if (movieBoxResult != null && movieBoxResult.streams.isNotEmpty()) {
-                        engineResult = movieBoxResult
-                        streamSource = "MovieBox"
-                    } else {
-                        // Bingr fallback: same season/episode the engine
-                        // was called with, so series fallback works too.
-                        // titleDetails may not have landed yet (it loads
-                        // in a parallel LaunchedEffect), so fetch it here
-                        // when needed. Movies/series only — Adults and
-                        // live never reach this branch.
-                        val details = titleDetails
-                            ?: suspendRunCatching { repository.details(subjectId) }.getOrNull()
-                        val bingrResult = details?.let { info ->
-                            suspendRunCatching {
-                                bingr.resolveStreamsForTitle(
-                                    info.title,
-                                    info.year,
-                                    info.isSeries,
-                                    selectedSeasonNumber,
-                                    effectiveEpisodeNumber,
-                                )
-                            }.onFailure { failure ->
-                                EngineDiagnostics.record("bingr", "fallback fail: ${failure.message}")
-                            }.getOrNull()
-                        }
-                        currentCoroutineContext().ensureActive()
-                        if (bingrResult != null && bingrResult.streams.isNotEmpty()) {
-                            engineResult = bingrResult
-                            streamSource = "Bingr"
-                            EngineDiagnostics.record(
-                                "bingr",
-                                "fallback ok: ${bingrResult.streams.size} stream(s)",
-                            )
-                        } else {
-                            streamSource = null
-                        }
-                    }
+                val apiInfo = if (kind != "live" && !isObitoItem) {
+                    val info = repository.playInfo(
+                        subjectId,
+                        currentQuality,
+                        selectedSeasonNumber.takeIf { it > 0 },
+                        selectedEpisodeNumber.takeIf { it > 0 },
+                    )
+                    streamSource = "Davex API"
+                    info
+                } else {
+                    null
                 }
-                val resolved = if (kind == "live") null else engineResult
                 val resumeAt = if (preserveCurrentPosition) {
                     player.currentPosition
                 } else {
@@ -603,35 +531,13 @@ private fun PlayerScreen(
                 }
                 preserveCurrentPosition = false
                 val itemBuilder: MediaItem.Builder
-                if (resolved != null) {
-                    val resolutions = resolved.streams.map { it.resolution }
-                        .filter { it > 0 }.distinct().sortedDescending()
-                    qualities = resolutions
-                    val selected = currentQuality ?: resolutions.firstOrNull()
-                        ?: resolved.streams.maxOfOrNull { it.resolution } ?: 0
-                    if (currentQuality == null) currentQuality = selected
-                    val stream = resolved.streams.firstOrNull { it.resolution == selected }
-                        ?: resolved.streams.filter { it.resolution <= selected }
-                            .maxByOrNull { it.resolution }
-                        ?: resolved.streams.maxByOrNull { it.resolution }
-                        ?: resolved.streams.first()
-                    EnginePlayback.setCookie(
-                        stream.signCookie.ifBlank { resolved.signCookie }.ifBlank { null }
-                    )
-                    // Bingr HLS wants a browser UA + Referer, no Cookie.
-                    // setCookie(null) above cleared the properties, so
-                    // this must run after it.
-                    if (streamSource == "Bingr") EnginePlayback.setBingrHeaders()
-                    if (captionTracks.isEmpty() && resolved.subtitles.isNotEmpty()) {
-                        captionTracks = resolved.subtitles.map { sub ->
-                            CaptionTrack(
-                                label = sub.label.ifBlank { sub.lang.ifBlank { "Subtitle" } },
-                                language = sub.lang.ifBlank { null },
-                                url = sub.url,
-                            )
-                        }
-                    }
-                    itemBuilder = MediaItem.Builder().setUri(Uri.parse(stream.url))
+                if (apiInfo != null) {
+                    // Preserve the API's signed URL and query string exactly;
+                    // Media3 receives it as returned by the provider.
+                    EnginePlayback.setCookie(null)
+                    qualities = apiInfo.availableQualities
+                    if (currentQuality == null) currentQuality = apiInfo.resolution
+                    itemBuilder = MediaItem.Builder().setUri(Uri.parse(apiInfo.url))
                 } else if (isObitoItem) {
                     // Adults (Obito) playback via Davex's API: a direct
                     // MP4 from /adults/stream — no engine, no cookie.
@@ -652,10 +558,7 @@ private fun PlayerScreen(
                     if (currentQuality == null) currentQuality = info.resolution
                     itemBuilder = MediaItem.Builder().setUri(Uri.parse(info.url))
                 } else {
-                    // Engine-only playback: the API /play path is walled
-                    // and only stalls into a timeout, so a failed engine
-                    // resolution surfaces as an error the user can retry.
-                    throw IllegalStateException("Could not load the stream from MovieBox or Bingr. Check your connection and retry.")
+                    throw IllegalStateException("Could not load the stream from the API. Check your connection and retry.")
                 }
                 if (captionTracks.isEmpty() && kind != "live" && !isAdultsItem) {
                     captionTracks = suspendRunCatching {
@@ -1201,7 +1104,7 @@ private fun PlayerScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(text = error!!, color = Color.White)
-                Button(onClick = { engineTried = false; reloadKey++ }) { Text("Retry") }
+                Button(onClick = { reloadKey++ }) { Text("Retry") }
                 // The engine's last steps, small and screenshot-able:
                 // this is what support needs when a stream fails.
                 val diagTail = EngineDiagnostics.summary(10)
