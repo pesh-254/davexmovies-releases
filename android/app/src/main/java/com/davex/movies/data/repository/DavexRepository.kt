@@ -80,7 +80,7 @@ class DavexRepository(
     }
 
     suspend fun search(query: String, page: Int = 1): SearchPage {
-        val response = movieFlixCatalog.search(query = query, page = page, perPage = 20)
+        val response = movieFlixCatalog.search(keyword = query, page = page, perPage = 20)
         val items = movieFlixItems(response)
         return SearchPage(
             items = items,
