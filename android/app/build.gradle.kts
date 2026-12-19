@@ -39,8 +39,8 @@ android {
         applicationId = "com.davex.movies"
         minSdk = 24
         targetSdk = 34
-        versionCode = 219
-        versionName = "2.1.9"
+        versionCode = 220
+        versionName = "2.1.10"
 
         vectorDrawables {
             useSupportLibrary = true

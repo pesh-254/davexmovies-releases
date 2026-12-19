@@ -7,7 +7,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import com.davex.movies.data.engine.EngineDiagnostics
-import com.davex.movies.data.engine.MovieBoxEngine
+import com.davex.movies.data.engine.MovieFlixBffEngine
 import com.davex.movies.data.local.DownloadKind
 import com.davex.movies.data.remote.NetworkGraph
 import com.davex.movies.data.local.DownloadRecord
@@ -71,26 +71,25 @@ class DavexDownloadManager(
                 error("Could not resolve a download stream")
             }
         }
-        // Movie/episode downloads resolve through the on-device engine
-        // only (the phone's connection is served by MovieBox, the
-        // server's is walled); a failed resolution fails the download.
+        // Movie/episode downloads resolve through the verified MovieFlix BFF
+        // subject/download flow. The returned runtime URL is used unchanged.
         if (!isAdultsDownload &&
             (record.kind == DownloadKind.MOVIE || record.kind == DownloadKind.EPISODE) &&
             !record.subjectId.isNullOrBlank()
         ) {
             val result = runCatching {
-                MovieBoxEngine(appContext).resolveStreams(
+                MovieFlixBffEngine(appContext).resolveStreams(
                     record.subjectId,
                     record.season ?: 0,
                     record.episode ?: 0,
+                    preferDownload = true,
                 )
             }.getOrNull()
             if (result != null && result.streams.isNotEmpty()) {
                 val wanted = record.quality ?: 0
-                // Downloads need a direct file: prefer non-DASH streams
-                // and fetch with that stream's own signCookie. When only
-                // DASH streams exist, keep the old behaviour (resolution
-                // pick across all streams, result-level cookie).
+                // Downloads need a direct file: prefer non-DASH streams.
+                // BFF URLs are already signed runtime URLs; no local signing
+                // or invented cookie is applied.
                 val direct = result.streams.filter { stream ->
                     stream.format != "dash" &&
                         !stream.url.substringBefore('?').endsWith(".mpd", ignoreCase = true)
@@ -102,7 +101,7 @@ class DavexDownloadManager(
                         ?: direct.maxByOrNull { it.resolution }
                         ?: direct.first()
                     url = stream.url
-                    cookie = stream.signCookie.ifBlank { result.signCookie }.ifBlank { null }
+                    cookie = null
                 } else {
                     val stream = result.streams.firstOrNull { it.resolution == wanted }
                         ?: result.streams.filter { it.resolution <= wanted }
@@ -110,7 +109,7 @@ class DavexDownloadManager(
                         ?: result.streams.maxByOrNull { it.resolution }
                         ?: result.streams.first()
                     url = stream.url
-                    cookie = result.signCookie.ifBlank { null }
+                    cookie = null
                 }
             }
         }
@@ -122,9 +121,9 @@ class DavexDownloadManager(
         ) {
             EngineDiagnostics.record(
                 "download-resolve",
-                "engine returned no streams for subject ${record.subjectId}",
+                "MovieFlix BFF returned no streams for subject ${record.subjectId}",
             )
-            error("Could not resolve a download stream on-device")
+            error("Could not resolve a MovieFlix download stream")
         }
         val requestBuilder = Request.Builder().url(url)
         if (cookie != null) requestBuilder.header("Cookie", cookie)

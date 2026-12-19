@@ -63,6 +63,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import com.davex.movies.data.AppGraph
 import com.davex.movies.data.auth.AuthState
+import com.davex.movies.data.engine.MovieFlixBffEngine
 import com.davex.movies.data.local.DownloadKind
 import com.davex.movies.data.local.DownloadRecord
 import com.davex.movies.data.model.Episode
@@ -140,6 +141,7 @@ private fun DetailsContent(
     val isObitoItem = details.id.startsWith("obito:")
     val isAdultsItem = family == "adults" || isObitoItem
     val context = LocalContext.current
+    val bffEngine = remember { MovieFlixBffEngine(context) }
     val scope = rememberCoroutineScope()
     val authState by AppGraph.auth.state.collectAsState()
     val watchlist by AppGraph.settings.watchlist.collectAsState(initial = emptyList())
@@ -174,7 +176,8 @@ private fun DetailsContent(
                     // URL from /adults/download when the download runs.
                     DavexRepository.API_BASE + "adults/download/${details.id}"
                 } else {
-                    DavexRepository.fileDownloadUrl(details.id, quality, season, episode)
+                    // The manager resolves a fresh MovieFlix BFF runtime URL.
+                    ""
                 },
                 fileName = fileName,
                 subjectId = details.id,
@@ -198,8 +201,12 @@ private fun DetailsContent(
                 if (isObitoItem) {
                     NetworkGraph.repository.adultsQualities(details.id)
                 } else {
-                    NetworkGraph.repository.playInfo(details.id, season = season, episode = episode)
-                        .availableQualities
+                    bffEngine.resolveStreams(
+                        subjectId = details.id,
+                        season = season ?: 0,
+                        episode = episode ?: 0,
+                        preferDownload = true,
+                    ).streams.map { it.resolution }.filter { it > 0 }.distinct().sorted()
                 }
             }.getOrDefault(emptyList())
             if (qualities.size > 1) {

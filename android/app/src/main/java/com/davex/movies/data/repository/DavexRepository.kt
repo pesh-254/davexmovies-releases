@@ -8,7 +8,6 @@ import com.davex.movies.data.model.TitleItem
 import com.davex.movies.data.model.toSeason
 import com.davex.movies.data.model.toTitleDetails
 import com.davex.movies.data.model.toTitleItem
-import com.davex.movies.data.model.CaptionTrack
 import com.davex.movies.data.model.LiveItem
 import com.davex.movies.data.model.PlayInfo
 import com.davex.movies.data.remote.ApiService
@@ -36,15 +35,6 @@ class DavexRepository(
     companion object {
         const val API_BASE = "https://davexobitomovieapi.devs.surf/"
 
-        /** Canonical file download URL (GET /file/{id} redirects to the file). */
-        fun fileDownloadUrl(subjectId: String, resolution: Int?, season: Int?, episode: Int?): String {
-            val params = StringBuilder()
-            if (resolution != null) params.append("resolution=$resolution&")
-            if (season != null) params.append("season=$season&")
-            if (episode != null) params.append("episode=$episode&")
-            val query = params.toString().trimEnd('&')
-            return API_BASE + "file/$subjectId" + if (query.isNotEmpty()) "?$query" else ""
-        }
     }
 
     /**
@@ -122,29 +112,6 @@ class DavexRepository(
             .filter { it.id != details.id }
     }
 
-    // ── Playback ──────────────────────────────────────────────────────
-
-    /** Resolve the canonical stream for a title/episode (GET /play/{id}). */
-    suspend fun playInfo(
-        subjectId: String,
-        resolution: Int? = null,
-        season: Int? = null,
-        episode: Int? = null,
-        kind: String = "auto",
-    ): PlayInfo {
-        val response = api.play(subjectId, kind, resolution, season, episode)
-        val url = response.url?.takeIf { it.isNotBlank() }
-            ?: response.playbackUrl?.takeIf { it.isNotBlank() }
-            ?: error("No playable stream returned")
-        return PlayInfo(
-            url = url,
-            title = response.title,
-            availableQualities = response.availableQualities.filter { it > 0 }.distinct().sorted(),
-            downloadUrl = response.downloadUrl,
-            resolution = response.resolution,
-        )
-    }
-
     /** Live event stream (GET /live/stream/{id}). */
     suspend fun livePlayInfo(subjectId: String): PlayInfo {
         val response = api.liveStream(subjectId)
@@ -152,21 +119,6 @@ class DavexRepository(
             ?: response.playbackUrl?.takeIf { it.isNotBlank() }
             ?: error("No live stream returned")
         return PlayInfo(url, response.title, response.availableQualities, response.downloadUrl, response.resolution)
-    }
-
-    /** Subtitle tracks (GET /captions/{id}) — parsed tolerantly. */
-    suspend fun captions(subjectId: String, season: Int?, episode: Int?, resolution: Int = 720): List<CaptionTrack> {
-        val root = runCatching { api.captions(subjectId, resolution, season, episode) }.getOrNull() ?: return emptyList()
-        val entries = root.arrayAt("captions", "list")
-            .ifEmpty { (root["data"] as? JsonObject)?.arrayAt("captions").orEmpty() }
-        return entries.mapNotNull { entry ->
-            val url = entry.str("url", "file", "link", "src") ?: return@mapNotNull null
-            CaptionTrack(
-                label = entry.str("language_name", "label", "language", "lang", "name") ?: "Subtitle",
-                language = entry.str("language", "lang", "code"),
-                url = url,
-            )
-        }.distinctBy { it.url }
     }
 
     // ── Section families ──────────────────────────────────────────────

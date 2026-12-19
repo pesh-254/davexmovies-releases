@@ -61,7 +61,7 @@ data class PlayInfo(
     val resolution: Int?,
 )
 
-/** One subtitle track from GET /captions/{id}. */
+/** One subtitle track returned in the MovieFlix BFF playback envelope. */
 data class CaptionTrack(
     val label: String,
     val language: String?,

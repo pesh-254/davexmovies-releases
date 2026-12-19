@@ -98,6 +98,7 @@ import coil.compose.AsyncImage
 import com.davex.movies.data.AppGraph
 import com.davex.movies.data.engine.EngineDiagnostics
 import com.davex.movies.data.engine.EnginePlayback
+import com.davex.movies.data.engine.MovieFlixBffEngine
 import com.davex.movies.data.local.ContinueWatchingEntry
 import com.davex.movies.data.model.TitleDetails
 import com.davex.movies.data.model.Season
@@ -112,7 +113,7 @@ import kotlinx.coroutines.launch
 
 /**
  * Full-screen video player (Media3/ExoPlayer):
- *  - subject mode: resolves the stream through the Davex API,
+ *  - subject mode: resolves the stream through the MovieFlix BFF,
  *    preserving runtime signed URLs, quality switching and captions,
  *    resume position + Continue Watching bookkeeping. Live mode
  *    still resolves via the API.
@@ -291,9 +292,10 @@ private fun PlayerScreen(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val repository = remember { NetworkGraph.repository }
-    // Adults items resolve through Davex's API (/adults/stream). All
-    // playback remains API-owned; provider credentials and runtime URLs
-    // never need to be handed off to another app or site.
+    val bffEngine = remember { MovieFlixBffEngine(context) }
+    // Normal MovieFlix subjects use the verified Aoneroom BFF contract.
+    // Adults and live catalogue families retain their existing family/live
+    // resolvers; they are not part of the MovieFlix subject-play contract.
     val isObitoItem = subjectId?.startsWith("obito:") == true
     val isAdultsItem = isObitoItem || kind == "adults"
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -506,14 +508,13 @@ private fun PlayerScreen(
                 player.prepare()
                 player.play()
             } else if (subjectId != null) {
-                val apiInfo = if (kind != "live" && !isObitoItem) {
-                    val info = repository.playInfo(
+                val bffInfo = if (kind != "live" && !isObitoItem) {
+                    val info = bffEngine.resolveStreams(
                         subjectId,
-                        currentQuality,
-                        selectedSeasonNumber.takeIf { it > 0 },
-                        selectedEpisodeNumber.takeIf { it > 0 },
+                        selectedSeasonNumber,
+                        selectedEpisodeNumber,
                     )
-                    streamSource = "Davex API"
+                    streamSource = "MovieFlix BFF"
                     info
                 } else {
                     null
@@ -531,13 +532,27 @@ private fun PlayerScreen(
                 }
                 preserveCurrentPosition = false
                 val itemBuilder: MediaItem.Builder
-                if (apiInfo != null) {
-                    // Preserve the API's signed URL and query string exactly;
-                    // Media3 receives it as returned by the provider.
+                if (bffInfo != null) {
+                    // Preserve the BFF runtime URL and query string exactly;
+                    // Media3 receives the provider URL without rewriting it.
                     EnginePlayback.setCookie(null)
-                    qualities = apiInfo.availableQualities
-                    if (currentQuality == null) currentQuality = apiInfo.resolution
-                    itemBuilder = MediaItem.Builder().setUri(Uri.parse(apiInfo.url))
+                    qualities = bffInfo.streams.map { it.resolution }.filter { it > 0 }.distinct().sorted()
+                    val selected = bffInfo.streams.firstOrNull { it.resolution == currentQuality }
+                        ?: bffInfo.streams.filter { it.resolution <= (currentQuality ?: Int.MAX_VALUE) }
+                            .maxByOrNull { it.resolution }
+                        ?: bffInfo.streams.maxByOrNull { it.resolution }
+                        ?: error("MovieFlix returned no playable stream")
+                    if (currentQuality == null) currentQuality = selected.resolution.takeIf { it > 0 }
+                    itemBuilder = MediaItem.Builder().setUri(Uri.parse(selected.url))
+                    if (bffInfo.subtitles.isNotEmpty()) {
+                        captionTracks = bffInfo.subtitles.map { subtitle ->
+                            CaptionTrack(
+                                label = subtitle.label.ifBlank { "Subtitle" },
+                                language = subtitle.lang.ifBlank { null },
+                                url = subtitle.url,
+                            )
+                        }
+                    }
                 } else if (isObitoItem) {
                     // Adults (Obito) playback via Davex's API: a direct
                     // MP4 from /adults/stream — no engine, no cookie.
@@ -559,15 +574,6 @@ private fun PlayerScreen(
                     itemBuilder = MediaItem.Builder().setUri(Uri.parse(info.url))
                 } else {
                     throw IllegalStateException("Could not load the stream from the API. Check your connection and retry.")
-                }
-                if (captionTracks.isEmpty() && kind != "live" && !isAdultsItem) {
-                    captionTracks = suspendRunCatching {
-                        repository.captions(
-                            subjectId,
-                            selectedSeasonNumber.takeIf { it > 0 },
-                            selectedEpisodeNumber.takeIf { it > 0 },
-                        )
-                    }.getOrDefault(emptyList())
                 }
                 val subtitleConfigurations = captionTracks.map { track ->
                     MediaItem.SubtitleConfiguration.Builder(Uri.parse(track.url))

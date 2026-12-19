@@ -63,30 +63,6 @@ interface ApiService {
         @Query("limit") limit: Int = 12,
     ): RecommendResponse
 
-    // ── Playback ──────────────────────────────────────────────────────
-    /**
-     * Canonical playback metadata. kind: auto/movie/tv/anime/live.
-     * Returns { url (a /bff/stream URL), playback_url, available_qualities,
-     * download_url, title, resolution }.
-     */
-    @GET("play/{id}")
-    suspend fun play(
-        @Path("id") subjectId: String,
-        @Query("kind") kind: String = "auto",
-        @Query("resolution") resolution: Int? = null,
-        @Query("season") season: Int? = null,
-        @Query("episode") episode: Int? = null,
-    ): PlayResponseDto
-
-    /** Subtitle tracks for a title/episode: { captions: [...], by_language }. */
-    @GET("captions/{id}")
-    suspend fun captions(
-        @Path("id") subjectId: String,
-        @Query("resolution") resolution: Int = 720,
-        @Query("season") season: Int? = null,
-        @Query("episode") episode: Int? = null,
-    ): JsonObject
-
     /** WWE / live event stream metadata. */
     @GET("live/stream/{id}")
     suspend fun liveStream(@Path("id") subjectId: String): PlayResponseDto
