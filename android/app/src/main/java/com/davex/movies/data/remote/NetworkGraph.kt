@@ -72,5 +72,7 @@ object NetworkGraph {
             .create(ObitoApi::class.java)
     }
 
-    val repository: DavexRepository by lazy { DavexRepository(api, siteApi) }
+    val movieFlixCatalog: MovieFlixCatalogClient by lazy { MovieFlixCatalogClient() }
+
+    val repository: DavexRepository by lazy { DavexRepository(api, siteApi, movieFlixCatalog) }
 }

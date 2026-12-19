@@ -11,9 +11,11 @@ import com.davex.movies.data.model.toTitleItem
 import com.davex.movies.data.model.LiveItem
 import com.davex.movies.data.model.PlayInfo
 import com.davex.movies.data.remote.ApiService
+import com.davex.movies.data.remote.MovieFlixCatalogClient
 import com.davex.movies.data.remote.SearchResponse
 import com.davex.movies.data.remote.SiteApiService
 import com.davex.movies.data.remote.arrayAt
+import com.davex.movies.data.remote.intOrNull
 import com.davex.movies.data.remote.str
 import com.davex.movies.data.remote.toTitleItem
 import kotlinx.coroutines.async
@@ -30,6 +32,7 @@ import kotlinx.serialization.json.intOrNull
 class DavexRepository(
     private val api: ApiService,
     private val siteApi: SiteApiService,
+    private val movieFlixCatalog: MovieFlixCatalogClient,
 ) {
 
     companion object {
@@ -44,9 +47,9 @@ class DavexRepository(
      */
     suspend fun homeSections(tab: Int = 0): List<HomeSection> = coroutineScope {
         val trendingDeferred = async {
-            if (tab in 0..2) runCatching { api.getTrending(tab = tab, page = 1) } else null
+            if (tab in 0..2) runCatching { movieFlixCatalog.trending(page = 1, perPage = 24) } else null
         }
-        val homepageDeferred = async { api.getHomepage(tab = tab, page = 1) }
+        val homepageDeferred = async { movieFlixCatalog.home() }
 
         val homepage = homepageDeferred.await()
         val trending = trendingDeferred.await()?.getOrNull()
@@ -54,9 +57,9 @@ class DavexRepository(
         val sections = mutableListOf<HomeSection>()
         val seenTitles = mutableSetOf<String>()
 
-        fun addAll(raw: List<com.davex.movies.data.remote.SectionDto>) {
+        fun addAll(raw: List<HomeSection>) {
             for (section in raw) {
-                val items = section.items.mapNotNull { it.toTitleItem() }
+                val items = section.items
                 if (items.isEmpty()) continue
                 val title = section.title.ifBlank { "More to watch" }
                 if (!seenTitles.add(title.lowercase())) continue
@@ -64,27 +67,55 @@ class DavexRepository(
             }
         }
 
-        trending?.sections?.let { addAll(it) }
-        addAll(homepage.sections)
+        trending?.let { addAll(movieFlixSections(it)) }
+        addAll(movieFlixSections(homepage))
         sections
     }
 
     /** Flat grid for Browse: tab 1 = movies, 2 = series on /trending. */
     suspend fun browse(tab: Int): List<TitleItem> {
-        val response = api.getTrending(tab = tab, page = 1)
-        return response.sections
-            .flatMap { section -> section.items.mapNotNull { it.toTitleItem() } }
+        return movieFlixSections(movieFlixCatalog.trending(page = 1, perPage = 50))
+            .flatMap { it.items }
             .distinctBy { it.id }
     }
 
     suspend fun search(query: String, page: Int = 1): SearchPage {
-        val response = api.search(query = query, page = page)
+        val response = movieFlixCatalog.search(query = query, page = page, perPage = 20)
+        val items = movieFlixItems(response)
         return SearchPage(
-            items = response.results.mapNotNull { it.toTitleItem() },
-            hasMore = response.hasMore,
-            nextPage = response.nextPage,
+            items = items,
+            hasMore = response.intOrNull("has_more", "hasMore") == 1 || response["nextPage"] != null,
+            nextPage = response.intOrNull("next_page", "nextPage") ?: (page + 1).takeIf { items.size >= 20 },
         )
     }
+
+    private fun movieFlixSections(root: JsonObject): List<HomeSection> {
+        val sections = root["sections"] as? JsonArray
+        if (sections != null) {
+            return sections.mapNotNull { element ->
+                val section = element as? JsonObject ?: return@mapNotNull null
+                val items = section.arrayAt("items", "results", "subjects").mapNotNull { it.toTitleItem() }
+                if (items.isEmpty()) null
+                else HomeSection(section.str("section_title", "title", "name") ?: "More to watch", items)
+            }
+        }
+        val operatingList = root["operatingList"] as? JsonArray
+        if (operatingList != null) {
+            return operatingList.mapNotNull { element ->
+                val operation = element as? JsonObject ?: return@mapNotNull null
+                val items = operation.arrayAt("subjects", "items").mapNotNull { it.toTitleItem() }
+                if (items.isEmpty()) null
+                else HomeSection(operation.str("title", "section_title") ?: "More to watch", items)
+            }
+        }
+        val items = movieFlixItems(root)
+        return if (items.isEmpty()) emptyList() else listOf(HomeSection("Featured", items))
+    }
+
+    private fun movieFlixItems(root: JsonObject): List<TitleItem> =
+        root.arrayAt("results", "items", "subjects", "recommendations")
+            .mapNotNull { it.toTitleItem() }
+            .distinctBy { it.id }
 
     suspend fun popularSearches(): List<String> =
         api.getPopularSearches().terms.map { it.term }.filter { it.isNotBlank() }

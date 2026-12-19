@@ -68,10 +68,13 @@ fun JsonObject.arrayAt(vararg keys: String): List<JsonObject> {
 fun JsonObject.toTitleItem(): TitleItem? {
     val id = str("subject_id", "subjectId", "id") ?: return null
     val title = str("title", "name") ?: return null
+    val coverUrl = str("poster_url", "posterUrl", "poster", "image", "thumbnail", "cover")
+        ?: ((this["cover"] as? JsonObject)?.str("url", "path", "src"))
+        ?: ((this["image"] as? JsonObject)?.str("url", "path", "src"))
     return TitleItem(
         id = id,
         title = title,
-        posterUrl = str("poster_url", "posterUrl", "poster", "image", "thumbnail", "cover"),
+        posterUrl = coverUrl,
         year = str("year") ?: str("release_date", "releaseDate")?.take(4),
         subjectType = intOrNull("subject_type", "subjectType", "type"),
         rating = str("imdb_rating", "imdbRating", "rating"),
