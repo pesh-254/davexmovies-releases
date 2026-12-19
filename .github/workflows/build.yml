@@ -85,13 +85,9 @@ jobs:
           echo "=== Release APK sizes ==="
           find app/build/outputs/apk/release -name "*.apk" -printf "%s bytes  %p\n" | sort -n
 
-      - name: Upload APKs
-        uses: actions/upload-artifact@v4
-        with:
-          name: davexmovies-release-apks
-          path: android/app/build/outputs/apk/release/*.apk
-          if-no-files-found: error
-
+      # Uploading the same APKs as a workflow artifact exhausts the
+      # repository's artifact quota. The release action below publishes
+      # the built files directly to the public repository instead.
       - name: Publish ${{ steps.app_version.outputs.tag }} release
         uses: softprops/action-gh-release@v2
         with:
